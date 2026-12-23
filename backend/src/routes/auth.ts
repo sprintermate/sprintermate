@@ -13,6 +13,8 @@ import {
   isAllowedEmail, publicBaseUrl, EntraClaims,
 } from '../services/entraAuth';
 import { mergeUserInto, NO_PASSWORD_HASH } from '../services/accountMerge';
+import { dgenSsoConfig, buildDgenLoginUrl, verifyDgenToken } from '../services/dgenSso';
+import { forgetPatStatus, saveUserPat, userPatStatus } from '../services/userPat';
 
 const log = childLogger('auth');
 
@@ -51,7 +53,12 @@ function passwordSignupEnabled(): boolean {
   const v = process.env.AUTH_PASSWORD_SIGNUP?.trim().toLowerCase();
   if (v === 'true') return true;
   if (v === 'false') return false;
-  return !entraConfig();
+  return !microsoftSignInEnabled();
+}
+
+/** Microsoft sign-in: directly (Entra app registration) or through DGen. */
+function microsoftSignInEnabled(): boolean {
+  return !!entraConfig() || !!dgenSsoConfig();
 }
 
 /** A bcrypt hash; accounts without a password, or merged away, hold a placeholder instead. */
@@ -61,7 +68,7 @@ function hasPassword(hash: string | null | undefined): boolean {
 
 // GET /api/auth/providers — which sign-in methods the login page offers
 router.get('/providers', (_req: Request, res: Response) => {
-  res.json({ microsoft: !!entraConfig(), passwordSignup: passwordSignupEnabled() });
+  res.json({ microsoft: microsoftSignInEnabled(), passwordSignup: passwordSignupEnabled() });
 });
 
 // POST /api/auth/register
@@ -154,11 +161,48 @@ router.get('/me', (req: Request, res: Response) => {
   res.json(req.user);
 });
 
+// ── Azure DevOps PAT ──────────────────────────────────────────────────────────
+
+// GET /api/auth/pat[?refresh=1] — { status: valid | invalid | missing | unknown }
+router.get('/pat', requireAuth, async (req: Request, res: Response) => {
+  try {
+    const status = await userPatStatus(req.user!.id, { refresh: req.query.refresh === '1' });
+    res.json({ status });
+  } catch (err) {
+    log.error('PAT status failed', { err });
+    res.status(500).json({ error: 'Could not check the PAT' });
+  }
+});
+
+// PUT /api/auth/pat { pat } — checked with Azure DevOps, then saved for the user and all their projects
+router.put('/pat', requireAuth, async (req: Request, res: Response) => {
+  const pat = typeof req.body?.pat === 'string' ? req.body.pat.trim() : '';
+  if (!pat || pat.length > 512) return res.status(400).json({ error: 'pat is required', code: 'PAT_REQUIRED' });
+  try {
+    const result = await saveUserPat(req.user!.id, pat);
+    if (!result.saved) return res.status(400).json({ error: 'pat_invalid', code: 'PAT_INVALID' });
+    return res.json({ status: result.status });
+  } catch (err) {
+    log.error('PAT save failed', { err });
+    return res.status(500).json({ error: 'Could not save the PAT' });
+  }
+});
+
 // ── Microsoft Entra ID ────────────────────────────────────────────────────────
 
 const FLOW_COOKIE = 'entra_flow';
 const FLOW_COOKIE_PATH = '/api/auth/microsoft';
 const FLOW_MAX_AGE_S = 10 * 60;
+
+const DGEN_FLOW_COOKIE = 'dgen_flow';
+const DGEN_FLOW_COOKIE_PATH = '/api/auth/dgen';
+
+interface DgenFlow {
+  state: string;
+  nonce: string;
+  returnTo: string;
+  locale: string;
+}
 
 interface EntraFlow {
   state: string;
@@ -187,7 +231,23 @@ function redirectToLogin(res: Response, locale: string, error: string): void {
 router.get('/microsoft/login', (req: Request, res: Response) => {
   const locale = safeLocale(req.query.locale);
   const cfg = entraConfig();
-  if (!cfg) return redirectToLogin(res, locale, 'microsoft_disabled');
+  if (!cfg) {
+    const dgen = dgenSsoConfig();
+    if (!dgen) return redirectToLogin(res, locale, 'microsoft_disabled');
+    // No redirect URI of our own on the Entra app: sign in through DGen
+    const flow: DgenFlow = {
+      state: randomToken(),
+      nonce: randomToken(),
+      returnTo: safeReturnTo(req.query.returnTo, locale),
+      locale,
+    };
+    res.cookie(DGEN_FLOW_COOKIE, jwt.sign(flow, JWT_SECRET, { expiresIn: FLOW_MAX_AGE_S }), {
+      ...getCookieOptions(),
+      path: DGEN_FLOW_COOKIE_PATH,
+      maxAge: FLOW_MAX_AGE_S * 1000,
+    });
+    return res.redirect(buildDgenLoginUrl(dgen, flow));
+  }
 
   const { verifier, challenge } = createPkce();
   const flow: EntraFlow = {
@@ -262,19 +322,65 @@ router.get('/microsoft/callback', async (req: Request, res: Response) => {
   try {
     const idToken = await exchangeCode(cfg, req.query.code, flow.verifier);
     const claims = await verifyIdToken(cfg, idToken, flow.nonce);
-    if (!claims.email) return redirectToLogin(res, locale, 'microsoft_no_email');
-    if (!isAllowedEmail(claims.email)) {
-      log.warn('Microsoft sign-in refused for email domain', { email: claims.email });
-      return redirectToLogin(res, locale, 'email_domain_not_allowed');
-    }
-
-    const user = await findOrCreateEntraUser({ ...claims, email: claims.email });
-    if (!user) return redirectToLogin(res, locale, 'microsoft_failed');
-    setAuthCookie(res, { id: user.id, displayName: user.display_name, email: user.email });
-    log.info('Microsoft sign-in', { userId: user.id });
-    return res.redirect(`${publicBaseUrl()}${flow.returnTo}`);
+    return await finishMicrosoftSignIn(res, claims, flow);
   } catch (err: any) {
     log.error('Microsoft sign-in failed', { err: err?.message ?? err });
+    return redirectToLogin(res, locale, err?.code === 'account_conflict' ? 'account_conflict' : 'microsoft_failed');
+  }
+});
+
+/** Signs in the user of verified Microsoft claims (direct or through DGen) and returns to the app. */
+async function finishMicrosoftSignIn(
+  res: Response,
+  claims: EntraClaims,
+  flow: { locale: string; returnTo: string },
+): Promise<void> {
+  if (!claims.email) return redirectToLogin(res, flow.locale, 'microsoft_no_email');
+  if (!isAllowedEmail(claims.email)) {
+    log.warn('Microsoft sign-in refused for email domain', { email: claims.email });
+    return redirectToLogin(res, flow.locale, 'email_domain_not_allowed');
+  }
+  const user = await findOrCreateEntraUser({ ...claims, email: claims.email });
+  if (!user) return redirectToLogin(res, flow.locale, 'microsoft_failed');
+  setAuthCookie(res, { id: user.id, displayName: user.display_name, email: user.email });
+  log.info('Microsoft sign-in', { userId: user.id });
+  return res.redirect(`${publicBaseUrl()}${flow.returnTo}`);
+}
+
+/** DGen's answers that mean "this user cannot sign in this way", by our login error code. */
+const DGEN_ERRORS: Record<string, string> = {
+  microsoft_account_required: 'dgen_microsoft_required',
+  email_required: 'microsoft_no_email',
+};
+
+// GET /api/auth/dgen/callback?token=…&state=…  (or ?error=…&state=…)
+router.get('/dgen/callback', async (req: Request, res: Response) => {
+  const rawFlow = req.cookies?.[DGEN_FLOW_COOKIE] as string | undefined;
+  res.clearCookie(DGEN_FLOW_COOKIE, { ...getCookieOptions(), path: DGEN_FLOW_COOKIE_PATH });
+  res.set('Referrer-Policy', 'no-referrer');
+
+  let flow: DgenFlow;
+  try {
+    flow = jwt.verify(rawFlow ?? '', JWT_SECRET) as DgenFlow;
+  } catch {
+    return redirectToLogin(res, 'tr', 'microsoft_expired');
+  }
+  const { locale } = flow;
+  if (req.query.state !== flow.state) return redirectToLogin(res, locale, 'microsoft_expired');
+
+  if (typeof req.query.error === 'string') {
+    log.warn('DGen sign-in returned an error', { error: req.query.error });
+    return redirectToLogin(res, locale, DGEN_ERRORS[req.query.error] ?? 'microsoft_failed');
+  }
+  const cfg = dgenSsoConfig();
+  if (!cfg) return redirectToLogin(res, locale, 'microsoft_disabled');
+  if (typeof req.query.token !== 'string') return redirectToLogin(res, locale, 'microsoft_expired');
+
+  try {
+    const claims = await verifyDgenToken(cfg, req.query.token, flow.nonce);
+    return await finishMicrosoftSignIn(res, claims, flow);
+  } catch (err: any) {
+    log.error('DGen sign-in failed', { err: err?.message ?? err });
     return redirectToLogin(res, locale, err?.code === 'account_conflict' ? 'account_conflict' : 'microsoft_failed');
   }
 });
@@ -299,6 +405,7 @@ router.post('/link-legacy', requireAuth, async (req: Request, res: Response) => 
       return res.status(400).json({ error: 'same_account' });
     }
     const moved = await mergeUserInto(legacy.id, req.user!.id);
+    forgetPatStatus(req.user!.id); // the moved projects may bring a PAT
     return res.json({ ok: true, ...moved });
   } catch (err) {
     log.error('link-legacy error', { err });

@@ -43,7 +43,8 @@ docker-compose up --build
 - **Backend**: Express + TypeScript + Socket.IO + Sequelize (SQLite) on port 4000
 - **Frontend**: Next.js 14 App Router + React 18 + Tailwind CSS + next-intl (en/tr)
 - **Desktop**: Electron 31 wrapper that spawns backend & frontend as child processes + ngrok tunneling
-- **Auth**: JWT cookie (passport-jwt) after email/password or Microsoft Entra ID sign-in (`routes/auth.ts`, `services/entraAuth.ts`); room guests join without an account
+- **Auth**: JWT cookie (passport-jwt) after email/password or Microsoft Entra ID sign-in, directly (`services/entraAuth.ts`) or through DGen (`services/dgenSso.ts`); room guests join without an account
+- **PAT**: one per user (`services/userPat.ts`), checked with ADO and copied to all the user's projects; ADO calls read the project's PAT
 
 ### Request Flow
 In Docker/production: Browser → nginx (port 80) → backend (:4000) or frontend (:3000)

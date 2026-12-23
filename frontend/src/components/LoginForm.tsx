@@ -9,6 +9,7 @@ const BACKEND = process.env.NEXT_PUBLIC_BACKEND_URL ?? '';
 const MICROSOFT_ERRORS = [
   'microsoft_disabled', 'microsoft_cancelled', 'microsoft_expired', 'microsoft_failed',
   'microsoft_no_email', 'email_domain_not_allowed', 'account_conflict',
+  'dgen_microsoft_required',
 ] as const;
 
 interface Props {

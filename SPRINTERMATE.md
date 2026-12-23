@@ -588,10 +588,13 @@ Aynı ADO takımı için farklı kişiler poker oynatabilir. Bir projenin metrik
 
 `AUTH_MICROSOFT_ENTRA_ID_*` değişkenleri tanımlıysa giriş sayfasında **Microsoft ile giriş yap** çıkar (OIDC authorization code + PKCE, tek tenant). Odalara katılan misafirler eskisi gibi girişsiz katılır.
 
+Entra'da kendi redirect URI'si olmayan sunucu (ör. dt) **DGen üzerinden** girer: yalnızca `DGEN_SSO_URL` tanımlanır. Buton kullanıcıyı DGen'e gönderir; DGen Microsoft ile girişi yapar ve 2 dakika geçerli, tek kullanımlık, kendi anahtarıyla imzalı bir token'la geri yollar. Token DGen'in `/api/auth/jwks` anahtarlarıyla doğrulanır; kullanıcı Entra kimliğiyle (oid) eşleşir. DGen'de Microsoft hesabı bağlı olmayan kullanıcı giremez. Sunucu DGen'e erişemiyorsa anahtarlar `DGEN_SSO_JWKS` ile verilir.
+
 - İlk Microsoft girişinde aynı e-postalı mevcut hesap varsa ona bağlanır; projeler ve geçmiş poker oyunları korunur.
 - E-postası farklı eski bir hesap varsa **Projeler → Eski hesabımı bağla** ile e-posta/şifresi girilerek projeleri, odaları, retroları ve AI ayarları Microsoft hesabına taşınır. Eski hesapla artık şifreyle girilemez.
 - Entra açıkken yeni e-posta/şifre kaydı kapanır (`AUTH_PASSWORD_SIGNUP` ile değiştirilebilir); mevcut şifreli hesaplar giriş yapmaya devam eder.
 - Projenin **görünen adı** (ör. "dev azure", "dtalm azure") düzenlenebilir; ADO çağrıları proje adını kullanmaya devam eder.
+- **Azure PAT** kullanıcı başına tektir. Panel açılınca kontrol edilir; yoksa ya da Azure DevOps kabul etmiyorsa (süresi dolmuş, iptal edilmiş) PAT istenir. Kaydedilen PAT, Azure DevOps'ta kullanıcının boardlarından birinde denenir, sonra kullanıcının tüm projelerine yazılır; yeni projeler de onu kullanır. Eski projelerde PAT varsa ilk açılışta en yenisi kullanıcının PAT'i olur.
 
 ---
 
@@ -705,6 +708,8 @@ https://dev.azure.com/{org}/{project}/_boards/...
 | `AUTH_URL` | Uygulamanın genel adresi; redirect URI `<AUTH_URL>/api/auth/microsoft/callback` (varsayılan: ilk `FRONTEND_URL`) | ❌ |
 | `AUTH_ALLOWED_EMAIL_DOMAINS` | Microsoft ile girebilecek e-posta alan adları (virgülle) | ❌ |
 | `AUTH_PASSWORD_SIGNUP` | `true`/`false`: yeni şifreli kayıt (varsayılan: Entra yoksa açık, varsa kapalı) | ❌ |
+| `DGEN_SSO_URL` | DGen üzerinden Microsoft girişi: DGen'in genel adresi (`AUTH_URL`) | 🔶 DGen |
+| `DGEN_SSO_JWKS` | DGen'e erişilemiyorsa DGen'in `/api/auth/jwks` çıktısı | ❌ |
 | `NEXT_PUBLIC_BACKEND_URL` | Frontend→Backend base URL | ✅ |
 | `GEMINI_API_KEY` | Production'da AI için Gemini API anahtarı | 🔶 Prod |
 | `NGROK_AUTHTOKEN` | Electron public URL tüneli | 🔶 Electron |

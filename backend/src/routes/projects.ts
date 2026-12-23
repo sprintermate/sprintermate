@@ -6,6 +6,7 @@ import { parseSprintUrl, listSprints, validatePat, patAuthHeader, listRepositori
 import { encrypt, decrypt } from '../utils/crypto';
 import { forgetTeamAccess, handOverTeamData, verifyTeamAccess } from '../services/teamGroup';
 import { childLogger } from '../utils/logger';
+import { saveUserPat, userEncryptedPat } from '../services/userPat';
 
 const log = childLogger('projects');
 
@@ -97,7 +98,8 @@ router.post('/', async (req, res) => {
   const id = randomUUID();
   const now = new Date().toISOString();
 
-  let encryptedPat: string | null = null;
+  // Without a PAT of its own, the project uses the user's
+  let encryptedPat: string | null = await userEncryptedPat(userId);
   if (pat) {
     try {
       encryptedPat = encrypt(pat);
@@ -206,18 +208,20 @@ router.put('/:id/pat', async (req, res) => {
     return;
   }
 
-  let encryptedPat: string;
+  // One PAT per user: it becomes the user's PAT, for this and every other project
   try {
-    encryptedPat = encrypt(pat);
+    const result = await saveUserPat(userId, pat.trim(), { organization: project.organization, name: project.name });
+    if (!result.saved) {
+      res.status(400).json({
+        error: 'Azure DevOps refused this PAT: it is expired, revoked, or lacks Work Items access to this project.',
+        code: 'PAT_INVALID',
+      });
+      return;
+    }
   } catch (err: any) {
-    res.status(500).json({ error: `Failed to encrypt PAT: ${err.message}` });
+    res.status(500).json({ error: `Failed to save PAT: ${err.message}` });
     return;
   }
-
-  project.encrypted_pat = encryptedPat;
-  await project.save();
-  forgetTeamAccess(project.id);
-  resolveTeamInBackground(project);
   res.json({ message: 'PAT updated', hasPat: true });
 });
 

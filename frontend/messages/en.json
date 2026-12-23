@@ -103,7 +103,8 @@
       "microsoft_failed": "Could not sign in with Microsoft. Please try again.",
       "microsoft_no_email": "Your Microsoft account did not return an email address.",
       "email_domain_not_allowed": "Accounts with this email domain cannot sign in.",
-      "account_conflict": "This email is linked to another Microsoft account."
+      "account_conflict": "This email is linked to another Microsoft account.",
+      "dgen_microsoft_required": "Sign in to DGen with Microsoft once, then try again."
     },
     "signInWithMicrosoft": "Sign in with Microsoft",
     "orWithEmail": "or with email and password"
@@ -711,5 +712,24 @@
       "network_error": "A network error occurred. Please check your connection.",
       "unknown": "An unexpected error occurred."
     }
+  },
+  "pat": {
+    "title": "Azure DevOps PAT",
+    "descMissing": "Enter your Azure DevOps PAT to reach your board data.",
+    "descInvalid": "Your saved PAT is invalid or expired. Enter a new one.",
+    "descChange": "The new PAT is used for all your projects.",
+    "label": "Personal Access Token",
+    "scope": "Scope: Work Items (Read & Write)",
+    "create": "Create a PAT",
+    "later": "Later",
+    "save": "Save",
+    "checking": "Checking…",
+    "errorInvalid": "Azure DevOps refused this PAT: it is expired, revoked or lacks Work Items access.",
+    "errorSave": "Could not save the PAT. Try again.",
+    "button": "Azure PAT",
+    "statusValid": "Valid",
+    "statusUnknown": "Could not check",
+    "statusInvalid": "Invalid, renew it",
+    "statusMissing": "Missing"
   }
 }

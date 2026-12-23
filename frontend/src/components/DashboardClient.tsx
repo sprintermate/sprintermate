@@ -5,6 +5,7 @@ import { useTranslations } from 'next-intl';
 import { useRouter } from 'next/navigation';
 import CreateRoomModal from './CreateRoomModal';
 import CreateRetroModal from './CreateRetroModal';
+import PatModal, { PatStatus, PatStatusButton } from './PatModal';
 import { RETRO_FORMATS } from '../lib/retroFormats';
 
 
@@ -138,6 +139,22 @@ export default function DashboardClient({ user, initialProjects, initialRooms, l
 
   // Projects state
   const [projects, setProjects] = useState<Project[]>(initialProjects);
+
+  // The user's Azure DevOps PAT: asked for when it is missing or no longer accepted
+  const [patStatus, setPatStatus] = useState<PatStatus | null>(null);
+  const [patOpen, setPatOpen] = useState(false);
+  useEffect(() => {
+    let cancelled = false;
+    fetch(`${BACKEND}/api/auth/pat`, { credentials: 'include' })
+      .then(res => (res.ok ? res.json() : null))
+      .then((data: { status?: PatStatus } | null) => {
+        if (cancelled || !data?.status) return;
+        setPatStatus(data.status);
+        if (data.status === 'missing' || data.status === 'invalid') setPatOpen(true);
+      })
+      .catch(() => { /* the dashboard works without it */ });
+    return () => { cancelled = true; };
+  }, []);
 
   // Link an old email/password account into this (Microsoft) account
   const [linkOpen, setLinkOpen] = useState(false);
@@ -354,7 +371,7 @@ export default function DashboardClient({ user, initialProjects, initialRooms, l
   return (
     <>
       {/* Tab navigation */}
-      <div className="flex gap-1 mb-6 border-b border-gray-200 dark:border-slate-800">
+      <div className="flex flex-wrap gap-1 mb-6 border-b border-gray-200 dark:border-slate-800">
         <button
           onClick={() => setActiveTab('rooms')}
           className={`px-4 py-2.5 text-sm font-medium border-b-2 transition-colors -mb-px ${
@@ -385,6 +402,7 @@ export default function DashboardClient({ user, initialProjects, initialRooms, l
         >
           {rt('tabRetro')}
         </button>
+        <PatStatusButton status={patStatus} onClick={() => setPatOpen(true)} />
       </div>
 
       {/* ── ROOMS TAB ── */}
@@ -790,6 +808,21 @@ export default function DashboardClient({ user, initialProjects, initialRooms, l
         <CreateRetroModal
           locale={locale}
           onClose={() => setRetroModalOpen(false)}
+        />
+      )}
+
+      {patOpen && (
+        <PatModal
+          status={patStatus}
+          organization={projects[0]?.organization ?? null}
+          onClose={() => setPatOpen(false)}
+          onSaved={async status => {
+            setPatStatus(status);
+            setPatOpen(false);
+            // Every project now uses this PAT
+            const p = await fetch(`${BACKEND}/api/projects`, { credentials: 'include' }).catch(() => null);
+            if (p?.ok) setProjects(await p.json());
+          }}
         />
       )}
 

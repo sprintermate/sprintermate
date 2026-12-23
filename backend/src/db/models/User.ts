@@ -10,6 +10,8 @@ class User extends Model {
   declare entra_oid: string | null;
   /** Set on a password account whose data was moved to another user; it can no longer sign in. */
   declare merged_into: string | null;
+  /** The user's Azure DevOps PAT (encrypted); copied to each of the user's projects. */
+  declare encrypted_pat: string | null;
   declare created_at: string;
 }
 
@@ -37,6 +39,10 @@ User.init(
       allowNull: true,
     },
     merged_into: {
+      type: DataTypes.TEXT,
+      allowNull: true,
+    },
+    encrypted_pat: {
       type: DataTypes.TEXT,
       allowNull: true,
     },

@@ -48,6 +48,7 @@ interface Props {
 
 export default function RoomClient({ room, user, locale }: Props) {
   const t = useTranslations('room');
+  const tPat = useTranslations('pat');
   const socketRef = useRef<Socket | null>(null);
   // Tracks whether this user is on coffee break — persists across navigations/resets
   const coffeeBreakRef = useRef<boolean>(false);
@@ -201,15 +202,15 @@ export default function RoomClient({ room, user, locale }: Props) {
         body: JSON.stringify({ pat }),
       });
       if (!res.ok) {
-        const body = await res.json().catch(() => ({ error: 'Unknown error' })) as { error?: string };
-        return { ok: false, error: body.error ?? `HTTP ${res.status}` };
+        const body = await res.json().catch(() => ({ error: 'Unknown error' })) as { error?: string; code?: string };
+        return { ok: false, error: body.code === 'PAT_INVALID' ? tPat('errorInvalid') : body.error ?? `HTTP ${res.status}` };
       }
       await loadWorkItems();
       return { ok: true };
     } catch (err: unknown) {
       return { ok: false, error: err instanceof Error ? err.message : 'Failed to update PAT' };
     }
-  }, [room.projectId, loadWorkItems, t]);
+  }, [room.projectId, loadWorkItems, t, tPat]);
 
   // ── Load persisted AI estimates ───────────────────────────────────────────
   useEffect(() => {

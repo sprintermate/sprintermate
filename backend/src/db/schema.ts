@@ -105,6 +105,8 @@ async function runMigrations(): Promise<void> {
   // Microsoft Entra sign-in and merged password accounts
   await addColumnIfMissing('users', 'entra_oid', 'TEXT');
   await addColumnIfMissing('users', 'merged_into', 'TEXT');
+  // The user's Azure DevOps PAT
+  await addColumnIfMissing('users', 'encrypted_pat', 'TEXT');
   // Project display label and the ADO team identity used to share metrics
   await addColumnIfMissing('projects', 'display_name', 'TEXT');
   await addColumnIfMissing('projects', 'ado_project_id', 'TEXT');

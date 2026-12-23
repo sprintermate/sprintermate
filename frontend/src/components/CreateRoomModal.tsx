@@ -48,6 +48,7 @@ interface Props {
 
 export default function CreateRoomModal({ initialProjects, onClose }: Props) {
   const t = useTranslations('createRoom');
+  const tPat = useTranslations('pat');
   const router = useRouter();
 
   // Step state
@@ -218,8 +219,8 @@ export default function CreateRoomModal({ initialProjects, onClose }: Props) {
         body: JSON.stringify({ pat: pat.trim() }),
       });
       if (!res.ok) {
-        const d = await res.json();
-        setPatError(d.error ?? t('errorSavePat'));
+        const d = await res.json().catch(() => ({})) as { error?: string; code?: string };
+        setPatError(d.code === 'PAT_INVALID' ? tPat('errorInvalid') : d.error ?? t('errorSavePat'));
         return;
       }
       await fetchSprints(savedProject.id);

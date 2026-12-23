@@ -103,7 +103,8 @@
       "microsoft_failed": "Microsoft ile giriş yapılamadı. Lütfen tekrar deneyin.",
       "microsoft_no_email": "Microsoft hesabınız bir e-posta adresi döndürmedi.",
       "email_domain_not_allowed": "Bu e-posta alan adıyla giriş yapılamaz.",
-      "account_conflict": "Bu e-posta başka bir Microsoft hesabına bağlı."
+      "account_conflict": "Bu e-posta başka bir Microsoft hesabına bağlı.",
+      "dgen_microsoft_required": "Önce DGen'e bir kez Microsoft ile giriş yapın, sonra tekrar deneyin."
     },
     "signInWithMicrosoft": "Microsoft ile giriş yap",
     "orWithEmail": "veya e-posta ve şifreyle"
@@ -711,5 +712,24 @@
       "network_error": "Bir ağ hatası oluştu. Bağlantınızı kontrol edin.",
       "unknown": "Beklenmeyen bir hata oluştu."
     }
+  },
+  "pat": {
+    "title": "Azure DevOps PAT",
+    "descMissing": "Board verilerine erişmek için Azure DevOps PAT'inizi girin.",
+    "descInvalid": "Kayıtlı PAT'iniz geçersiz veya süresi dolmuş. Yenisini girin.",
+    "descChange": "Yeni PAT tüm projelerinizde kullanılır.",
+    "label": "Personal Access Token",
+    "scope": "Kapsam: Work Items (Read & Write)",
+    "create": "PAT oluştur",
+    "later": "Sonra",
+    "save": "Kaydet",
+    "checking": "Kontrol ediliyor…",
+    "errorInvalid": "Azure DevOps bu PAT'i kabul etmedi: süresi dolmuş, iptal edilmiş ya da Work Items yetkisi yok.",
+    "errorSave": "PAT kaydedilemedi. Tekrar deneyin.",
+    "button": "Azure PAT",
+    "statusValid": "Geçerli",
+    "statusUnknown": "Kontrol edilemedi",
+    "statusInvalid": "Geçersiz, yenileyin",
+    "statusMissing": "Eksik"
   }
 }
