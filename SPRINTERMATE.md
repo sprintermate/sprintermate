@@ -556,22 +556,21 @@ Moderatör "AI Analiz" butonuna bastığında tetiklenir. Takımın yazdığı t
 
 ### 7. Tahmin Metrikleri
 
-Proje kartındaki **Metrikler** butonu açar. Ekran kısa ve sonuç odaklıdır: bir özet cümle, dört sayı (ortalama SP/madde, madde, toplam SP, medyan), puan dağılımı, ortalama SP trendi (ay veya sprint) ve tipe göre tablo. Madde listesi (CSV ile) kapalı gelir.
+Proje kartındaki **Metrikler** butonu açar. Ekran kısa ve sonuç odaklıdır: bir özet cümle, dört sayı (ortalama SP/madde, madde, toplam SP, medyan), puan dağılımı, sprint sprint ortalama SP trendi ve tipe göre tablo. Madde listesi (CSV ile) kapalı gelir.
 
-**Board verisi:** Seçilen board'ların (kullanıcının projeleri) takım alanlarındaki, story point'i olan tüm maddeler Azure DevOps'tan WIQL ile çekilir; poker'de puanlanmamış olsalar da sayılır. Removed durumundaki maddeler sayılmaz. Aynı ADO maddesi iki board'da varsa bir kez sayılır. Cevaplar sunucuda 5 dakika önbelleklenir; **Yenile** önbelleği atlar.
+**Board verisi:** Seçilen board'ların (kullanıcının projeleri) takım alanlarındaki, seçilen sprintlerde olan ve story point'i olan tüm maddeler Azure DevOps'tan WIQL ile çekilir; poker'de puanlanmamış olsalar da sayılır. Removed durumundaki maddeler sayılmaz. Aynı ADO maddesi iki board'da varsa bir kez sayılır. Cevaplar sunucuda 5 dakika önbelleklenir; **Yenile** önbelleği atlar.
 
 **Filtreler:**
 
 | Filtre | Değerler |
 |--------|----------|
 | Board | Kullanıcının bir veya birden fazla projesi |
-| Dönem | Bu yıl, geçen yıl, son 6 ay, son 90 gün, özel aralık (en fazla 10 yıl) |
-| Tarih | Sprint başlangıcı (maddenin sprinti aralıkta başlıyorsa), kapanma tarihi, oluşturulma tarihi |
+| Sprint | Takımın Azure DevOps sprintleri, yeniden eskiye; her birinin yanında başlangıç–bitiş tarihi, devam eden sprintte "şu an". Varsayılan: başlamış son 3 sprint. En fazla 60 sprint |
 | Tip / Durum | Projenin ADO süreç şablonundaki tipler ve durumlar |
 
-**Karşılaştır:** A ve B için ayrı board ve dönem seçilir (B dönemi: A'nın bir yıl öncesi, A'dan önceki dönem, A ile aynı ya da sabit/özel aralık). Böylece iki yıl, iki dönem ya da iki board karşılaştırılır. Sayıların altında B değeri ve farkı, dağılımda her tarafın madde yüzdesi gösterilir.
+**Karşılaştır:** A ve B için ayrı board ve sprintler seçilir. B seçilmezse A'dan hemen önceki, A kadar sprint alınır (A: 128–130 ise B: 125–127). Böylece iki sprint grubu ya da iki board karşılaştırılır. Sayıların altında B değeri ve farkı, dağılımda her tarafın madde yüzdesi gösterilir.
 
-**AI ve takım karşılaştırması** tıklanınca açılır (çoğu board maddesi poker'de puanlanmadığı için ayrı tutulur). Sprintermate'te puanlanan maddelerde takım ortalaması, AI ortalaması, ortalama sapma, birebir uyum ve puan dağılımını gösterir; aynı filtreleri ve (karşılaştırmada) A veya B tarafını izler.
+**AI ve takım karşılaştırması** tıklanınca açılır (çoğu board maddesi poker'de puanlanmadığı için ayrı tutulur). Sprintermate'te puanlanan maddelerde takım ortalaması, AI ortalaması, ortalama sapma, birebir uyum ve puan dağılımını gösterir; aynı sprintleri, filtreleri ve (karşılaştırmada) A veya B tarafını izler.
 
 #### Takım verisinin paylaşımı
 
@@ -594,7 +593,7 @@ Entra'da kendi redirect URI'si olmayan sunucu (ör. dt) **DGen üzerinden** gire
 - E-postası farklı eski bir hesap varsa **Projeler → Eski hesabımı bağla** ile e-posta/şifresi girilerek projeleri, odaları, retroları ve AI ayarları Microsoft hesabına taşınır. Eski hesapla artık şifreyle girilemez.
 - Entra açıkken yeni e-posta/şifre kaydı kapanır (`AUTH_PASSWORD_SIGNUP` ile değiştirilebilir); mevcut şifreli hesaplar giriş yapmaya devam eder.
 - Projenin **görünen adı** (ör. "dev azure", "dtalm azure") düzenlenebilir; ADO çağrıları proje adını kullanmaya devam eder.
-- **Azure PAT** kullanıcı başına tektir. Panel açılınca kontrol edilir; yoksa ya da Azure DevOps kabul etmiyorsa (süresi dolmuş, iptal edilmiş) PAT istenir. Kaydedilen PAT, Azure DevOps'ta kullanıcının boardlarından birinde denenir, sonra kullanıcının tüm projelerine yazılır; yeni projeler de onu kullanır. Eski projelerde PAT varsa ilk açılışta en yenisi kullanıcının PAT'i olur.
+- **Azure PAT** kullanıcı başına tektir. Panel açılınca kontrol edilir; yoksa ya da Azure DevOps kabul etmiyorsa (süresi dolmuş, iptal edilmiş) PAT istenir. Kaydedilen PAT, Azure DevOps'ta kullanıcının boardlarında (en fazla 10) denenir; hiçbiri kabul etmezse denenen organizasyon/proje adları gösterilir. Kabul edilen PAT kullanıcının tüm projelerine yazılır; yeni projeler de onu kullanır. Eski projelerde PAT varsa ilk açılışta en yenisi kullanıcının PAT'i olur.
 
 ---
 

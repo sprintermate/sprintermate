@@ -180,7 +180,11 @@ router.put('/pat', requireAuth, async (req: Request, res: Response) => {
   if (!pat || pat.length > 512) return res.status(400).json({ error: 'pat is required', code: 'PAT_REQUIRED' });
   try {
     const result = await saveUserPat(req.user!.id, pat);
-    if (!result.saved) return res.status(400).json({ error: 'pat_invalid', code: 'PAT_INVALID' });
+    if (!result.saved) {
+      // Boards without the HTTP status, for the message
+      const boards = result.refused.map(b => b.replace(/ \(\d+\)$/, ''));
+      return res.status(400).json({ error: 'pat_invalid', code: 'PAT_INVALID', boards });
+    }
     return res.json({ status: result.status });
   } catch (err) {
     log.error('PAT save failed', { err });

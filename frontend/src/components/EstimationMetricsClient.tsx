@@ -8,7 +8,7 @@ import {
 import type { TooltipContentProps } from 'recharts';
 import { useTheme } from './ThemeProvider';
 import {
-  VIZ, card, inputClass, mean, median, isoDay, addDays, addYears, daysBetween,
+  VIZ, card, mean, median, isoDay,
   Field, Notice, SideBadge, Legend, ChartTooltip, ChartCard, Segmented, SimpleTable, Collapsible, MultiSelect, Tile,
 } from './metrics/parts';
 import ItemsTable, { ItemRow } from './metrics/ItemsTable';
@@ -33,7 +33,16 @@ interface WorkItemTypeOption {
   states: Array<{ name: string; category: string | null; color: string | null }>;
 }
 
-/** GET /api/metrics/projects/:id/board: story-pointed items on the team's board. */
+/** GET /api/metrics/projects/:id/sprints: the team's sprints, newest first. */
+interface SprintInfo {
+  id: string;
+  name: string;
+  path: string;
+  startDate: string | null;
+  finishDate: string | null;
+}
+
+/** GET /api/metrics/projects/:id/board?sprints=…: story-pointed items in those sprints. */
 interface BoardItem {
   workItemId: number;
   title: string;
@@ -49,48 +58,47 @@ interface BoardItem {
 }
 
 interface BoardResponse {
-  range: { from: string; to: string; basis: Basis };
+  sprints: string[];
   items: BoardItem[];
   truncated: boolean;
   excludedStates: string[];
   options: { workItemTypes: WorkItemTypeOption[] };
 }
 
-// ── Periods ──────────────────────────────────────────────────────────────────
+// ── Sprints ──────────────────────────────────────────────────────────────────
 
-type Basis = 'iteration' | 'closed' | 'created';
-type Preset = 'thisYear' | 'lastYear' | 'last180' | 'last90' | 'custom' | 'sameAsA' | 'yearBefore' | 'previous';
 type SideKey = 'A' | 'B';
 
-const PRESETS_A: Preset[] = ['thisYear', 'lastYear', 'last180', 'last90', 'custom'];
-const PRESETS_B: Preset[] = ['yearBefore', 'previous', 'sameAsA', 'thisYear', 'lastYear', 'last180', 'last90', 'custom'];
-const BASES: Basis[] = ['iteration', 'closed', 'created'];
+/** Sprints picked by default: the latest ones that have started. */
+const DEFAULT_SPRINTS = 3;
 const STATE_CATEGORY_ORDER = ['Proposed', 'InProgress', 'Resolved', 'Completed'];
 
-interface Side { boards: string[]; preset: Preset; from: string; to: string }
-interface Range { from: string; to: string }
+/** A side of the page; sprints null means "the default choice". */
+interface Side { boards: string[]; sprints: string[] | null }
 
-function resolveRange(side: Side, a: Range | null, today: Date): Range | null {
-  const y = today.getFullYear();
-  switch (side.preset) {
-    case 'thisYear': return { from: `${y}-01-01`, to: `${y}-12-31` };
-    case 'lastYear': return { from: `${y - 1}-01-01`, to: `${y - 1}-12-31` };
-    case 'last90': return { from: isoDay(new Date(+today - 89 * 864e5)), to: isoDay(today) };
-    case 'last180': return { from: isoDay(new Date(+today - 179 * 864e5)), to: isoDay(today) };
-    case 'sameAsA': return a;
-    case 'yearBefore': return a && { from: addYears(a.from, -1), to: addYears(a.to, -1) };
-    case 'previous': {
-      if (!a) return null;
-      const len = daysBetween(a.from, a.to) + 1;
-      return { from: addDays(a.from, -len), to: addDays(a.from, -1) };
-    }
-    case 'custom': return side.from && side.to && side.from <= side.to ? { from: side.from, to: side.to } : null;
-  }
+/** A sprint of one or more selected boards (boards of one ADO project share sprints). */
+interface SprintOption extends SprintInfo {
+  key: string;
+  boards: string[];
 }
 
-function itemDate(i: { iterationStart: string | null; closedDate: string | null; createdDate: string | null }, basis: Basis): string | null {
-  const v = basis === 'iteration' ? i.iterationStart : basis === 'closed' ? i.closedDate : i.createdDate;
-  return v ? v.slice(0, 10) : null;
+const day = (iso: string | null) => (iso ? iso.slice(0, 10) : null);
+const byStartDesc = (x: SprintInfo, y: SprintInfo) => (y.startDate ?? '').localeCompare(x.startDate ?? '');
+
+/** The latest `n` sprints that have started (or the latest ones, if none has). */
+function latestSprints(list: SprintOption[], today: string, n: number): string[] {
+  const started = list.filter(s => (day(s.startDate) ?? '9999') <= today);
+  return (started.length ? started : list).slice(0, n).map(s => s.key);
+}
+
+/** The `n` sprints right before the earliest of `before`. */
+function sprintsBefore(list: SprintOption[], before: SprintOption[], n: number): string[] {
+  const first = before.map(s => day(s.startDate)).filter((d): d is string => !!d).sort()[0];
+  const taken = new Set(before.map(s => s.key));
+  return list
+    .filter(s => !taken.has(s.key) && (!first || (day(s.startDate) ?? '') < first))
+    .slice(0, n)
+    .map(s => s.key);
 }
 
 function useDebounced<T>(value: T, ms: number): T {
@@ -103,14 +111,22 @@ function useDebounced<T>(value: T, ms: number): T {
 }
 
 type Load<T> = { status: 'loading' } | { status: 'ok'; data: T } | { status: 'error'; error: string };
-interface BoardRequest { key: string; id: string; from: string; to: string; basis: Basis }
+interface BoardRequest { key: string; id: string; sprints: string[] }
 interface SideItem extends BoardItem { key: string }
-
-const boardKey = (id: string, basis: Basis, r: Range) => `${id}|${basis}|${r.from}|${r.to}`;
 
 function statsOf(items: SideItem[]) {
   const sp = items.map(i => i.storyPoints);
   return { count: sp.length, total: sp.reduce((s, x) => s + x, 0), avg: mean(sp), median: median(sp) };
+}
+
+/** One request per board: the side's sprints that belong to it. */
+function boardRequests(boards: string[], selected: string[], options: SprintOption[]): BoardRequest[] {
+  const out: BoardRequest[] = [];
+  for (const id of boards) {
+    const sprints = options.filter(o => selected.includes(o.key) && o.boards.includes(id)).map(o => o.key).sort();
+    if (sprints.length) out.push({ key: `${id}|${sprints.join(',')}`, id, sprints });
+  }
+  return out;
 }
 
 // ── Component ────────────────────────────────────────────────────────────────
@@ -125,7 +141,7 @@ export default function EstimationMetricsClient({ projectId, projects, locale }:
   const t = useTranslations('metrics');
   const { theme } = useTheme();
   const viz = VIZ[theme === 'light' ? 'light' : 'dark'];
-  const today = useMemo(() => new Date(), []);
+  const today = useMemo(() => isoDay(new Date()), []);
 
   const projectById = useMemo(() => new Map(projects.map(p => [p.id, p])), [projects]);
   const boardLabel = useCallback((id: string) => {
@@ -134,20 +150,15 @@ export default function EstimationMetricsClient({ projectId, projects, locale }:
   }, [projectById]);
 
   // ── Filters ──
-  const [sideA, setSideA] = useState<Side>({ boards: [projectId], preset: 'thisYear', from: '', to: '' });
-  const [sideB, setSideB] = useState<Side>({ boards: [projectId], preset: 'yearBefore', from: '', to: '' });
+  const [sideA, setSideA] = useState<Side>({ boards: [projectId], sprints: null });
+  const [sideB, setSideB] = useState<Side>({ boards: [projectId], sprints: null });
   const [compare, setCompare] = useState(false);
-  const [basis, setBasis] = useState<Basis>('iteration');
   const [types, setTypes] = useState<string[]>([]);
   const [states, setStates] = useState<string[]>([]);
-  const [trendGroup, setTrendGroup] = useState<'month' | 'sprint'>('month');
   const [itemsOpen, setItemsOpen] = useState(false);
   const [itemsSide, setItemsSide] = useState<SideKey>('A');
   const [pokerOpen, setPokerOpen] = useState(false);
   const [pokerSide, setPokerSide] = useState<SideKey>('A');
-
-  const rangeA = useMemo(() => resolveRange(sideA, null, today), [sideA, today]);
-  const rangeB = useMemo(() => (compare ? resolveRange(sideB, rangeA, today) : null), [compare, sideB, rangeA, today]);
 
   // ── Formatting ──
   const nf = useMemo(() => new Intl.NumberFormat(locale, { maximumFractionDigits: 1 }), [locale]);
@@ -158,11 +169,16 @@ export default function EstimationMetricsClient({ projectId, projects, locale }:
   const fmt1 = useCallback((v: number | null) => (v == null ? '–' : nf1.format(v)), [nf1]);
   const pct = useCallback((v: number | null) => (v == null ? '–' : pf.format(v)), [pf]);
   const fmtDate = useCallback((iso: string | null) => (iso ? new Date(`${iso.slice(0, 10)}T00:00:00`).toLocaleDateString(locale) : '–'), [locale]);
-  const rangeLabel = useCallback((r: Range | null) => {
-    if (!r) return '–';
-    if (r.from.endsWith('-01-01') && r.to.endsWith('-12-31') && r.from.slice(0, 4) === r.to.slice(0, 4)) return r.from.slice(0, 4);
-    return `${fmtDate(r.from)} – ${fmtDate(r.to)}`;
-  }, [fmtDate]);
+  const shortDay = useMemo(() => new Intl.DateTimeFormat(locale, { day: 'numeric', month: 'short', timeZone: 'UTC' }), [locale]);
+  const shortDayYear = useMemo(() => new Intl.DateTimeFormat(locale, { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' }), [locale]);
+  const sprintDates = useCallback((s: SprintInfo) => {
+    const from = day(s.startDate);
+    const to = day(s.finishDate);
+    if (!from || !to) return t('noDates');
+    // The start carries its year only when the sprint crosses into a new one
+    const start = (from.slice(0, 4) === to.slice(0, 4) ? shortDay : shortDayYear).format(new Date(`${from}T00:00:00Z`));
+    return `${start} – ${shortDayYear.format(new Date(`${to}T00:00:00Z`))}`;
+  }, [shortDay, shortDayYear, t]);
   const delta = (a: number | null, b: number | null, unit = '') => {
     if (a == null || b == null) return undefined;
     const d = a - b;
@@ -170,35 +186,107 @@ export default function EstimationMetricsClient({ projectId, projects, locale }:
     return `${sign}${nf.format(Math.abs(d))}${unit}${b ? ` (${pfSigned.format(d / b)})` : ''}`;
   };
 
-  // ── Board data: one request per board and period, debounced while dates are typed ──
-  const [boardLoads, setBoardLoads] = useState<Record<string, Load<BoardResponse>>>({});
-  const started = useRef(new Set<string>());
-  const forceRefresh = useRef(false);
+  const boardError = useCallback((id: string, error: string) => {
+    const board = boardLabel(id);
+    if (error === 'no_pat') return t('errNoPat', { board });
+    if (error === 'pat_refused') return t('errPatRefused', { board });
+    return t('errBoard', { board });
+  }, [boardLabel, t]);
+
+  const forceRefresh = useRef({ sprints: false, boards: false });
   const [reloadTick, setReloadTick] = useState(0);
 
-  const requestSig = useMemo(() => {
-    const list: BoardRequest[] = [];
-    const add = (boards: string[], r: Range | null) => {
-      if (!r) return;
-      for (const id of boards) {
-        const key = boardKey(id, basis, r);
-        if (!list.some(x => x.key === key)) list.push({ key, id, from: r.from, to: r.to, basis });
+  // ── Sprint lists: one request per selected board ──
+  const [sprintLoads, setSprintLoads] = useState<Record<string, Load<SprintInfo[]>>>({});
+  const sprintStarted = useRef(new Set<string>());
+  const sprintBoardsSig = useMemo(
+    () => Array.from(new Set([...sideA.boards, ...(compare ? sideB.boards : [])])).sort().join(','),
+    [sideA.boards, sideB.boards, compare],
+  );
+
+  useEffect(() => {
+    const refresh = forceRefresh.current.sprints;
+    forceRefresh.current.sprints = false;
+    for (const id of sprintBoardsSig.split(',').filter(Boolean)) {
+      if (sprintStarted.current.has(id)) continue;
+      sprintStarted.current.add(id);
+      setSprintLoads(s => ({ ...s, [id]: { status: 'loading' } }));
+      fetch(`${BACKEND}/api/metrics/projects/${id}/sprints${refresh ? '?refresh=1' : ''}`, { credentials: 'include' })
+        .then(async res => {
+          const body = await res.json().catch(() => ({}));
+          if (!res.ok) throw new Error(body.error ?? `HTTP ${res.status}`);
+          return (body as { sprints: SprintInfo[] }).sprints;
+        })
+        .then(data => setSprintLoads(s => ({ ...s, [id]: { status: 'ok', data } })))
+        .catch((err: Error) => {
+          sprintStarted.current.delete(id);
+          setSprintLoads(s => ({ ...s, [id]: { status: 'error', error: err.message } }));
+        });
+    }
+  }, [sprintBoardsSig, reloadTick]);
+
+  const sprintOptionsOf = useCallback((boards: string[]) => {
+    const byKey = new Map<string, SprintOption>();
+    const errors: string[] = [];
+    let loading = false;
+    for (const id of boards) {
+      const load = sprintLoads[id];
+      if (!load || load.status === 'loading') { loading = true; continue; }
+      if (load.status === 'error') { errors.push(boardError(id, load.error)); continue; }
+      for (const s of load.data) {
+        const key = s.id.toLowerCase();
+        const known = byKey.get(key);
+        if (known) { if (!known.boards.includes(id)) known.boards.push(id); } else byKey.set(key, { ...s, key, boards: [id] });
       }
-    };
-    add(sideA.boards, rangeA);
-    if (compare) add(sideB.boards, rangeB);
+    }
+    return { list: Array.from(byKey.values()).sort(byStartDesc), loading, errors };
+  }, [sprintLoads, boardError]);
+
+  const optsA = useMemo(() => sprintOptionsOf(sideA.boards), [sprintOptionsOf, sideA.boards]);
+  const optsB = useMemo(() => (compare ? sprintOptionsOf(sideB.boards) : null), [compare, sprintOptionsOf, sideB.boards]);
+
+  /** A's sprints: the ones picked that still exist, else the latest ones. */
+  const selA = useMemo(() => {
+    const picked = (sideA.sprints ?? []).filter(k => optsA.list.some(o => o.key === k));
+    if (picked.length) return picked;
+    return optsA.loading ? [] : latestSprints(optsA.list, today, DEFAULT_SPRINTS);
+  }, [sideA.sprints, optsA, today]);
+
+  /** B's sprints: the ones picked, else as many as A has, right before A's. */
+  const selB = useMemo(() => {
+    if (!optsB) return [];
+    const picked = (sideB.sprints ?? []).filter(k => optsB.list.some(o => o.key === k));
+    if (picked.length) return picked;
+    if (optsB.loading || optsA.loading) return [];
+    return sprintsBefore(optsB.list, optsA.list.filter(o => selA.includes(o.key)), Math.max(1, selA.length));
+  }, [optsB, sideB.sprints, optsA, selA]);
+
+  const sprintLabel = useCallback((selected: string[], options: SprintOption[]) => {
+    const chosen = options.filter(o => selected.includes(o.key)).sort((x, y) => -byStartDesc(x, y));
+    if (chosen.length === 0) return '–';
+    if (chosen.length <= 2) return chosen.map(c => c.name).join(', ');
+    return `${chosen[0].name} – ${chosen[chosen.length - 1].name} (${chosen.length})`;
+  }, []);
+
+  // ── Board data: one request per board and its sprints, debounced while sprints are picked ──
+  const [boardLoads, setBoardLoads] = useState<Record<string, Load<BoardResponse>>>({});
+  const started = useRef(new Set<string>());
+
+  const requestSig = useMemo(() => {
+    const list = boardRequests(sideA.boards, selA, optsA.list);
+    if (optsB) for (const r of boardRequests(sideB.boards, selB, optsB.list)) if (!list.some(x => x.key === r.key)) list.push(r);
     return JSON.stringify(list);
-  }, [sideA.boards, sideB.boards, rangeA, rangeB, compare, basis]);
+  }, [sideA.boards, selA, optsA.list, optsB, sideB.boards, selB]);
   const debouncedSig = useDebounced(requestSig, 350);
 
   useEffect(() => {
-    const refresh = forceRefresh.current;
-    forceRefresh.current = false;
+    const refresh = forceRefresh.current.boards;
+    forceRefresh.current.boards = false;
     for (const r of JSON.parse(debouncedSig) as BoardRequest[]) {
       if (started.current.has(r.key)) continue;
       started.current.add(r.key);
       setBoardLoads(s => ({ ...s, [r.key]: { status: 'loading' } }));
-      const qs = new URLSearchParams({ from: r.from, to: r.to, basis: r.basis });
+      const qs = new URLSearchParams({ sprints: r.sprints.join(',') });
       if (refresh) qs.set('refresh', '1');
       fetch(`${BACKEND}/api/metrics/projects/${r.id}/board?${qs}`, { credentials: 'include' })
         .then(async res => {
@@ -214,36 +302,28 @@ export default function EstimationMetricsClient({ projectId, projects, locale }:
     }
   }, [debouncedSig, reloadTick]);
 
-  const boardError = useCallback((id: string, error: string) => {
-    const board = boardLabel(id);
-    if (error === 'no_pat') return t('errNoPat', { board });
-    if (error === 'range_too_long') return t('errRangeTooLong');
-    return t('errBoard', { board });
-  }, [boardLabel, t]);
-
   /** One side's items from all its boards; the same ADO item on two boards counts once. */
-  const collect = useCallback((boards: string[], r: Range | null) => {
+  const collect = useCallback((boards: string[], selected: string[], options: { list: SprintOption[]; loading: boolean; errors: string[] }) => {
     const byKey = new Map<string, SideItem>();
-    const errors: string[] = [];
-    let loading = false;
+    const errors = [...options.errors];
+    let loading = options.loading;
     let truncated = false;
-    if (!r) return { items: [] as SideItem[], errors, loading, truncated };
-    for (const id of boards) {
-      const load = boardLoads[boardKey(id, basis, r)];
+    for (const r of boardRequests(boards, selected, options.list)) {
+      const load = boardLoads[r.key];
       if (!load || load.status === 'loading') { loading = true; continue; }
-      if (load.status === 'error') { errors.push(boardError(id, load.error)); continue; }
+      if (load.status === 'error') { errors.push(boardError(r.id, load.error)); continue; }
       truncated ||= load.data.truncated;
-      const org = (projectById.get(id)?.organization ?? id).toLowerCase();
+      const org = (projectById.get(r.id)?.organization ?? r.id).toLowerCase();
       for (const it of load.data.items) {
         const key = `${org}|${it.workItemId}`;
         if (!byKey.has(key)) byKey.set(key, { ...it, key });
       }
     }
     return { items: Array.from(byKey.values()), errors, loading, truncated };
-  }, [boardLoads, basis, projectById, boardError]);
+  }, [boardLoads, projectById, boardError]);
 
-  const rawA = useMemo(() => collect(sideA.boards, rangeA), [collect, sideA.boards, rangeA]);
-  const rawB = useMemo(() => (compare ? collect(sideB.boards, rangeB) : null), [collect, compare, sideB.boards, rangeB]);
+  const rawA = useMemo(() => collect(sideA.boards, selA, optsA), [collect, sideA.boards, selA, optsA]);
+  const rawB = useMemo(() => (optsB ? collect(sideB.boards, selB, optsB) : null), [collect, optsB, sideB.boards, selB]);
 
   // Filter options from the ADO processes of every loaded board
   const typeDefs = useMemo(() => {
@@ -297,7 +377,7 @@ export default function EstimationMetricsClient({ projectId, projects, locale }:
   const sB = useMemo(() => statsOf(itemsB), [itemsB]);
 
   const sameBoards = sideA.boards.length === sideB.boards.length && sideA.boards.every(b => sideB.boards.includes(b));
-  const sameRange = rangeA?.from === rangeB?.from && rangeA?.to === rangeB?.to;
+  const sameSprints = selA.length === selB.length && selA.every(k => selB.includes(k));
   const sideName = (key: SideKey) => {
     const side = key === 'A' ? sideA : sideB;
     const parts: string[] = [];
@@ -305,7 +385,7 @@ export default function EstimationMetricsClient({ projectId, projects, locale }:
       const names = side.boards.map(boardLabel);
       parts.push(names.length > 2 ? `${names.slice(0, 2).join(', ')} +${names.length - 2}` : names.join(', '));
     }
-    if (!sameRange) parts.push(rangeLabel(key === 'A' ? rangeA : rangeB));
+    if (!sameSprints) parts.push(key === 'A' ? sprintLabel(selA, optsA.list) : sprintLabel(selB, optsB?.list ?? []));
     return parts.length ? `${key} · ${parts.join(' · ')}` : key;
   };
   const nameA = compare ? sideName('A') : t('team');
@@ -328,23 +408,13 @@ export default function EstimationMetricsClient({ projectId, projects, locale }:
     }));
   }, [itemsA, itemsB, compare, nf]);
 
+  /** Average points per sprint, oldest first. */
   const trend = useMemo(() => {
     const groups = new Map<string, { label: string; order: string; a: number[]; b: number[] }>();
     const put = (i: SideItem, side: 'a' | 'b') => {
-      let key: string, label: string, order: string;
-      if (trendGroup === 'month') {
-        const d = itemDate(i, basis);
-        if (!d) return;
-        key = d.slice(0, 7);
-        order = key;
-        label = new Date(`${key}-01T00:00:00`).toLocaleDateString(locale, { month: 'short', year: '2-digit' });
-      } else {
-        if (!i.iterationName) return;
-        key = (i.iterationPath ?? i.iterationName).toLowerCase();
-        label = i.iterationName;
-        order = i.iterationStart ?? `~${i.iterationName}`;
-      }
-      const g = groups.get(key) ?? { label, order, a: [], b: [] };
+      if (!i.iterationName) return;
+      const key = (i.iterationPath ?? i.iterationName).toLowerCase();
+      const g = groups.get(key) ?? { label: i.iterationName, order: i.iterationStart ?? `~${i.iterationName}`, a: [], b: [] };
       g[side].push(i.storyPoints);
       groups.set(key, g);
     };
@@ -354,7 +424,7 @@ export default function EstimationMetricsClient({ projectId, projects, locale }:
     return Array.from(groups.values())
       .sort((x, y) => x.order.localeCompare(y.order))
       .map(g => ({ label: g.label, a: r2(mean(g.a)), b: r2(mean(g.b)), aN: g.a.length, bN: g.b.length }));
-  }, [itemsA, itemsB, trendGroup, basis, locale]);
+  }, [itemsA, itemsB]);
 
   const byType = useMemo(() => {
     const groups = new Map<string, { a: number[]; b: number[] }>();
@@ -374,7 +444,7 @@ export default function EstimationMetricsClient({ projectId, projects, locale }:
     state: i.state,
     sprint: i.iterationName,
     sprintOrder: i.iterationStart,
-    date: itemDate(i, basis),
+    date: day(i.closedDate),
     values: [i.storyPoints],
   }));
 
@@ -383,8 +453,13 @@ export default function EstimationMetricsClient({ projectId, projects, locale }:
   const pokerStarted = useRef(new Set<string>());
   const pokerKey: SideKey = compare ? pokerSide : 'A';
   const pokerBoards = pokerKey === 'A' ? sideA.boards : sideB.boards;
-  const pokerRange = pokerKey === 'A' ? rangeA : rangeB;
   const pokerBoardsSig = pokerBoards.join(',');
+  /** Iteration paths of the poker side's sprints: scored items in them count. */
+  const pokerPaths = useMemo(() => {
+    const selected = pokerKey === 'A' ? selA : selB;
+    const options = pokerKey === 'A' ? optsA.list : optsB?.list ?? [];
+    return new Set(options.filter(o => selected.includes(o.key)).map(o => o.path.toLowerCase()));
+  }, [pokerKey, selA, selB, optsA.list, optsB]);
 
   useEffect(() => {
     if (!pokerOpen) return;
@@ -426,40 +501,27 @@ export default function EstimationMetricsClient({ projectId, projects, locale }:
         if (!prev || i.scoredAt > prev.scoredAt) byKey.set(key, i);
       }
     }
-    const items = Array.from(byKey.values()).filter(i => {
-      if (!passes(i.type, i.state)) return false;
-      if (!pokerRange) return false;
-      const d = itemDate(i, basis);
-      return !!d && d >= pokerRange.from && d <= pokerRange.to;
-    });
+    const items = Array.from(byKey.values()).filter(i =>
+      passes(i.type, i.state) && !!i.iterationPath && pokerPaths.has(i.iterationPath.toLowerCase()));
     return { items, errors, loading, notVerified, sharedNames: Array.from(shared.values()) };
-  }, [pokerBoards, pokerLoads, pokerRange, basis, passes, boardLabel, t]);
+  }, [pokerBoards, pokerLoads, pokerPaths, passes, boardLabel, t]);
 
-  const pokerItemDate = useCallback((i: EstimationItem) => itemDate(i, basis), [basis]);
+  const pokerItemDate = useCallback((i: EstimationItem) => day(i.closedDate), []);
 
   // ── Actions ──
   const refresh = () => {
     started.current.clear();
+    sprintStarted.current.clear();
     pokerStarted.current.clear();
-    forceRefresh.current = true;
+    forceRefresh.current = { sprints: true, boards: true };
     setBoardLoads({});
+    setSprintLoads({});
     setPokerLoads({});
     setReloadTick(x => x + 1);
   };
 
-  const setPreset = (key: SideKey, preset: Preset) => {
-    const set = key === 'A' ? setSideA : setSideB;
-    const current = key === 'A' ? rangeA : rangeB;
-    // Switching to a custom range starts from the dates on screen
-    set(s => ({ ...s, preset, from: preset === 'custom' ? current?.from ?? s.from : s.from, to: preset === 'custom' ? current?.to ?? s.to : s.to }));
-  };
-  const setDate = (key: SideKey, field: 'from' | 'to', value: string) => {
-    const set = key === 'A' ? setSideA : setSideB;
-    const current = key === 'A' ? rangeA : rangeB;
-    set(s => ({ ...s, preset: 'custom', from: current?.from ?? s.from, to: current?.to ?? s.to, [field]: value }));
-  };
   const toggleCompare = () => {
-    if (!compare) setSideB(s => ({ ...s, boards: sideA.boards }));
+    if (!compare) setSideB({ boards: sideA.boards, sprints: null });
     setCompare(c => !c);
   };
 
@@ -470,8 +532,20 @@ export default function EstimationMetricsClient({ projectId, projects, locale }:
     disabled: p.hasPat === false,
   }));
 
+  /** Sprint picker entries: name, then dates (and the board when two boards name a sprint alike). */
+  const sprintPickerOptions = (options: SprintOption[]) => {
+    const names = new Map<string, number>();
+    for (const o of options) names.set(o.name.toLowerCase(), (names.get(o.name.toLowerCase()) ?? 0) + 1);
+    return options.map(o => {
+      const current = (day(o.startDate) ?? '9999') <= today && today <= (day(o.finishDate) ?? '');
+      const hint = [sprintDates(o), current ? t('sprintCurrent') : null, (names.get(o.name.toLowerCase()) ?? 0) > 1 ? boardLabel(o.boards[0]) : null]
+        .filter(Boolean).join(' · ');
+      return { value: o.key, label: o.name, hint };
+    });
+  };
+
   const loading = rawA.loading || !!rawB?.loading;
-  const errors = [...rawA.errors, ...(rawB?.errors ?? [])];
+  const errors = Array.from(new Set([...rawA.errors, ...(rawB?.errors ?? [])]));
   const truncated = rawA.truncated || !!rawB?.truncated;
   const hasFilters = types.length > 0 || states.length > 0;
   const current = projectById.get(projectId);
@@ -488,8 +562,16 @@ export default function EstimationMetricsClient({ projectId, projects, locale }:
 
   const sideRow = (key: SideKey) => {
     const side = key === 'A' ? sideA : sideB;
-    const range = key === 'A' ? rangeA : rangeB;
     const set = key === 'A' ? setSideA : setSideB;
+    const options = key === 'A' ? optsA : optsB;
+    const selected = key === 'A' ? selA : selB;
+    // The days the chosen sprints cover, from the first start to the last finish
+    const chosen = (options?.list ?? []).filter(o => selected.includes(o.key));
+    const starts = chosen.map(o => day(o.startDate)).filter((d): d is string => !!d).sort();
+    const ends = chosen.map(o => day(o.finishDate)).filter((d): d is string => !!d).sort();
+    const span = chosen.length && starts.length && ends.length
+      ? sprintDates({ id: '', name: '', path: '', startDate: starts[0], finishDate: ends[ends.length - 1] })
+      : null;
     return (
       <div className="flex flex-wrap items-end gap-3">
         {compare && <div className="h-[38px] flex items-center"><SideBadge side={key} viz={viz} /></div>}
@@ -504,19 +586,18 @@ export default function EstimationMetricsClient({ projectId, projects, locale }:
             width="w-80"
           />
         </Field>
-        <Field label={t('period')}>
-          <select value={side.preset} onChange={e => setPreset(key, e.target.value as Preset)} className={inputClass}>
-            {(key === 'A' ? PRESETS_A : PRESETS_B).map(p => (
-              <option key={p} value={p}>{t(`preset_${p}`, { year: today.getFullYear() - (p === 'lastYear' ? 1 : 0) })}</option>
-            ))}
-          </select>
+        <Field label={t('sprints')} group>
+          <MultiSelect
+            options={sprintPickerOptions(options?.list ?? [])}
+            selected={selected}
+            onChange={sprints => set(s => ({ ...s, sprints }))}
+            allLabel={options?.loading ? t('loading') : t('noSprints')}
+            selectedLabel={() => sprintLabel(selected, options?.list ?? [])}
+            required
+            width="w-80"
+          />
         </Field>
-        <Field label={t('from')}>
-          <input type="date" value={range?.from ?? side.from} onChange={e => setDate(key, 'from', e.target.value)} className={inputClass} />
-        </Field>
-        <Field label={t('to')}>
-          <input type="date" value={range?.to ?? side.to} onChange={e => setDate(key, 'to', e.target.value)} className={inputClass} />
-        </Field>
+        {span && <span className="h-[38px] flex items-center text-xs text-gray-500 dark:text-slate-400">{span}</span>}
       </div>
     );
   };
@@ -556,11 +637,6 @@ export default function EstimationMetricsClient({ projectId, projects, locale }:
         </div>
         {compare && sideRow('B')}
         <div className="flex flex-wrap items-end gap-3 pt-3 border-t border-gray-100 dark:border-slate-800">
-          <Field label={t('dateBasis')}>
-            <select value={basis} onChange={e => setBasis(e.target.value as Basis)} className={inputClass}>
-              {BASES.map(b => <option key={b} value={b}>{t(`basis_${b}`)}</option>)}
-            </select>
-          </Field>
           <Field label={t('workItemType')} group>
             <MultiSelect
               options={typeOptions}
@@ -593,7 +669,7 @@ export default function EstimationMetricsClient({ projectId, projects, locale }:
       {/* ── Board results ── */}
       {itemsA.length === 0 && (!compare || itemsB.length === 0) ? (
         <div className={`${card} p-10 text-center text-sm text-gray-500 dark:text-slate-400`}>
-          {loading ? t('loading') : t('empty')}
+          {loading ? t('loading') : !optsA.loading && optsA.list.length === 0 && optsA.errors.length === 0 ? t('emptyNoSprints') : t('empty')}
         </div>
       ) : (
         <>
@@ -653,20 +729,13 @@ export default function EstimationMetricsClient({ projectId, projects, locale }:
             {/* Trend */}
             <ChartCard
               title={t('trendTitle')}
-              actions={
-                <Segmented
-                  value={trendGroup}
-                  options={[['month', t('groupMonth')], ['sprint', t('groupSprint')]]}
-                  onChange={setTrendGroup}
-                />
-              }
               legend={compare ? <Legend items={[[nameA, viz.a], [nameB, viz.b]]} shape="line" /> : null}
               tableLabels={[t('showTable'), t('showChart')]}
               table={
                 <SimpleTable
                   head={compare
-                    ? [trendGroup === 'month' ? t('groupMonth') : t('groupSprint'), `A (${t('sp')})`, `A (${t('items')})`, `B (${t('sp')})`, `B (${t('items')})`]
-                    : [trendGroup === 'month' ? t('groupMonth') : t('groupSprint'), t('sp'), t('items')]}
+                    ? [t('groupSprint'), `A (${t('sp')})`, `A (${t('items')})`, `B (${t('sp')})`, `B (${t('items')})`]
+                    : [t('groupSprint'), t('sp'), t('items')]}
                   rows={trend.map(r => (compare ? [r.label, fmt1(r.a), r.aN || '–', fmt1(r.b), r.bN || '–'] : [r.label, fmt1(r.a), r.aN]))}
                 />
               }

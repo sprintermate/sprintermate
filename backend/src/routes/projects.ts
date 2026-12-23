@@ -215,6 +215,7 @@ router.put('/:id/pat', async (req, res) => {
       res.status(400).json({
         error: 'Azure DevOps refused this PAT: it is expired, revoked, or lacks Work Items access to this project.',
         code: 'PAT_INVALID',
+        boards: result.refused.map(b => b.replace(/ \(\d+\)$/, '')),
       });
       return;
     }
