@@ -17,6 +17,7 @@ interface UserSession {
   id: string;
   displayName: string;
   email: string;
+  authProvider?: 'microsoft' | 'password';
 }
 
 async function getUser(cookieHeader: string): Promise<UserSession | null> {

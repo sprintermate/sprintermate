@@ -18,8 +18,8 @@
    - [🤖 AI Puanlamayı Etkileyen Faktörler](#4--ai-puanlamayı-etkileyen-faktörler-detaylı)
    - [Retrospektif Board](#5-retrospektif-board)
    - [🤖 AI Retrospektif Analizi](#6--ai-retrospektif-analizi)
-   - [Sprint Metrikleri ve Dashboard](#7-sprint-metrikleri-ve-dashboard)
-   - [🤖 AI Sprint İçgörüleri](#8--ai-sprint-içgörüleri)
+   - [Tahmin Metrikleri](#7-tahmin-metrikleri)
+   - [Giriş ve Hesaplar (Microsoft Entra ID)](#8-giriş-ve-hesaplar-microsoft-entra-id)
 6. [Azure DevOps Entegrasyonu](#-azure-devops-entegrasyonu)
 7. [Teknik Mimari](#-teknik-mimari)
 8. [Ortam Değişkenleri](#-ortam-değişkenleri)
@@ -34,7 +34,7 @@
 |-------|----------|:----------:|
 | **Planning Poker** | Gerçek zamanlı story point tahminleme odası | ✅ AI otomatik tahmin |
 | **Retrospektif** | 3 sütunlu retro board (İyi Giden / Geliştirilecek / Fikirler) | ✅ AI trend analizi + aksiyon önerisi |
-| **Sprint Metrikleri** | Velocity, cycle time, flow efficiency dashboard | ✅ AI yönetici içgörüleri |
+| **Tahmin Metrikleri** | Takımın poker puanları ile AI tahminlerinin karşılaştırması, ADO'dan dinamik filtrelerle | ✅ AI vs takım |
 
 **Teknoloji:** Express + TypeScript + Socket.IO + SQLite (backend) · Next.js 14 + Tailwind CSS (frontend) · Electron 31 (masaüstü) · Docker (deployment)
 
@@ -554,113 +554,47 @@ Moderatör "AI Analiz" butonuna bastığında tetiklenir. Takımın yazdığı t
 
 ---
 
-### 7. Sprint Metrikleri ve Dashboard
+### 7. Tahmin Metrikleri
 
-Kapsamlı bir sprint sağlığı dashboard'u sunar. Tüm veriler Azure DevOps REST API'sinden çekilir.
+Proje kartındaki **Metrikler** butonu açar. Ekran kısa ve sonuç odaklıdır: bir özet cümle, dört sayı (ortalama SP/madde, madde, toplam SP, medyan), puan dağılımı, ortalama SP trendi (ay veya sprint) ve tipe göre tablo. Madde listesi (CSV ile) kapalı gelir.
 
-#### Sprint Sağlık Skoru (0-100)
+**Board verisi:** Seçilen board'ların (kullanıcının projeleri) takım alanlarındaki, story point'i olan tüm maddeler Azure DevOps'tan WIQL ile çekilir; poker'de puanlanmamış olsalar da sayılır. Removed durumundaki maddeler sayılmaz. Aynı ADO maddesi iki board'da varsa bir kez sayılır. Cevaplar sunucuda 5 dakika önbelleklenir; **Yenile** önbelleği atlar.
 
-```
-Sağlık Skoru = (%40 × Tamamlanma Oranı) 
-             + (%30 × Velocity Performansı) 
-             + (%20 × Bug Ters Oranı) 
-             + (%10 × Flow Verimliliği)
-```
+**Filtreler:**
 
-| Risk Seviyesi | Skor Aralığı |
-|:-------------:|:------------:|
-| 🟢 Düşük | 70-100 |
-| 🟡 Orta | 50-69 |
-| 🔴 Yüksek | 0-49 |
+| Filtre | Değerler |
+|--------|----------|
+| Board | Kullanıcının bir veya birden fazla projesi |
+| Dönem | Bu yıl, geçen yıl, son 6 ay, son 90 gün, özel aralık (en fazla 10 yıl) |
+| Tarih | Sprint başlangıcı (maddenin sprinti aralıkta başlıyorsa), kapanma tarihi, oluşturulma tarihi |
+| Tip / Durum | Projenin ADO süreç şablonundaki tipler ve durumlar |
 
-#### Metrik Bölümleri
+**Karşılaştır:** A ve B için ayrı board ve dönem seçilir (B dönemi: A'nın bir yıl öncesi, A'dan önceki dönem, A ile aynı ya da sabit/özel aralık). Böylece iki yıl, iki dönem ya da iki board karşılaştırılır. Sayıların altında B değeri ve farkı, dağılımda her tarafın madde yüzdesi gösterilir.
 
-| Bölüm | Metrikler |
-|-------|-----------|
-| **Tamamlanma Oranı** | Donut chart — "Dev Done veya sonrası" eşiği |
-| **Velocity & Kapasite** | Planlanan vs gerçekleşen SP, kapasite kullanım %, takım büyüklüğü/sprint gün/izin girişleri |
-| **Velocity Trend** | Son 6 sprint çizgi grafiği |
-| **AI vs Takım Skor Karşılaştırması** | AI tahmini vs kullanıcı oylama bar chart |
-| **İş Öğesi Dağılımı** | Tip bazında yüzdelik dağılım (Feature, Bug, Task vb.) |
-| **Flow & Cycle Time** | Ortalama cycle time, lead time, state geçişleri, dev→test süreleri |
+**AI ve takım karşılaştırması** tıklanınca açılır (çoğu board maddesi poker'de puanlanmadığı için ayrı tutulur). Sprintermate'te puanlanan maddelerde takım ortalaması, AI ortalaması, ortalama sapma, birebir uyum ve puan dağılımını gösterir; aynı filtreleri ve (karşılaştırmada) A veya B tarafını izler.
 
-#### Flow Metrikleri (Lean/Kanban tarzı)
+#### Takım verisinin paylaşımı
 
-| Metrik | Hesaplama | Anlamı |
-|--------|-----------|--------|
-| **Cycle Time** | İlk ACTIVE durumu → İlk DONE durumu | Geliştirme hızı |
-| **Lead Time** | Created tarihi → İlk DONE durumu | Uçtan uca teslimat |
-| **Blocked Time** | Durum geçmişinden hesaplanan blokaj süresi | Engeller |
-| **WIP Count** | Şu anda "In Progress" durumundaki öğeler | Eş zamanlı iş yükü |
-| **Flow Efficiency** | (Değer üreten süre / Lead time) × 100 | Süreç verimliliği |
+Aynı ADO takımı için farklı kişiler poker oynatabilir. Bir projenin metrikleri, aynı takıma bağlı tüm projelerin kayıtlarını birleştirir:
 
-**Durum geçişi analizi** — her iş öğesinin ADO revizyon geçmişinden (max 50 revizyon):
-- Development → Dev Done süresi
-- Dev Done → Test süresi
-- Test → UAT süresi
-- Her durumda ortalama kalma süresi
-
-#### Durum Sınıflandırma Kuralları
-
-| Kategori | Durumlar |
-|----------|----------|
-| ✅ Tamamlanmış | Done, Closed, Resolved, Completed, Development Done, Test, UAT, Deployed, Released, Accepted |
-| 🔄 Devam Eden | Active, In Progress, Committed, Doing, Development |
-| ⬜ Başlanmamış | New, To Do, Proposed, Approved, Ready, Backlog, Open |
-| ❌ Kaldırılmış | Removed, Cancelled, Cut |
+- Aynı takım sayılır: ADO takım GUID'leri aynıysa ya da organizasyon/proje/takım adları (büyük-küçük harf farkı gözetmeden) aynıysa. Eşleşme zincirlenir.
+- Bakan kişinin kendi PAT'i takıma erişebiliyorsa paylaşılan veri gösterilir; PAT yoksa ya da ADO reddederse yalnızca kendi projesinin kayıtları görünür.
+- Bir iş öğesi birden fazla kez puanlandıysa (ör. aynı sprintte iki kişi) yalnızca en son puan sayılır.
+- Proje silinince kayıtları ve AI tahminleri aynı takımın doğrulanmış en eski projesine devredilir; devir başarısız olursa proje silinmez.
 
 ---
 
-### 8. 🤖 AI Sprint İçgörüleri
+### 8. Giriş ve Hesaplar (Microsoft Entra ID)
 
-Sprint metrik dashboard'unda "AI Insights" butonuyla tetiklenir. Mevcut sprint metriklerini ve tarihsel trend verilerini analiz ederek yönetici seviyesinde içgörüler üretir.
+`AUTH_MICROSOFT_ENTRA_ID_*` değişkenleri tanımlıysa giriş sayfasında **Microsoft ile giriş yap** çıkar (OIDC authorization code + PKCE, tek tenant). Odalara katılan misafirler eskisi gibi girişsiz katılır.
 
-#### AI'a Gönderilen Veri
+Entra'da kendi redirect URI'si olmayan sunucu (ör. dt) **DGen üzerinden** girer: yalnızca `DGEN_SSO_URL` tanımlanır. Buton kullanıcıyı DGen'e gönderir; DGen Microsoft ile girişi yapar ve 2 dakika geçerli, tek kullanımlık, kendi anahtarıyla imzalı bir token'la geri yollar. Token DGen'in `/api/auth/jwks` anahtarlarıyla doğrulanır; kullanıcı Entra kimliğiyle (oid) eşleşir. DGen'de Microsoft hesabı bağlı olmayan kullanıcı giremez. Sunucu DGen'e erişemiyorsa anahtarlar `DGEN_SSO_JWKS` ile verilir.
 
-```
-CURRENT SPRINT: Sprint 23
-Health Score: 72/100
-Completion Rate: 78%
-Velocity: 45 points (Planned: 55)
-Scope Change: 12%
-Risk Level: medium
-Avg Cycle Time: 4.2 days
-Avg Lead Time: 8.1 days
-Blocked Time: 1.3 days
-
-Historical data from 5 previous sprints:
-Sprint 22: Velocity 42, Completion 75%, Bugs 8
-Sprint 21: Velocity 50, Completion 82%, Bugs 5
-...
-```
-
-#### AI Çıktısı
-
-| Alan | Açıklama |
-|------|----------|
-| **summary** | 2-3 cümlelik yönetici özeti |
-| **risks** | Tespit edilen riskler listesi |
-| **recommendations** | İyileştirme önerileri |
-| **strengths** | Takımın güçlü yanları |
-| **velocityTrend** | Velocity trend analizi |
-| **qualityTrend** | Kalite trend analizi |
-| **flowHealth** | Flow sağlığı değerlendirmesi |
-| **teamCapacity** | Kapasite kullanım analizi |
-
-#### Fallback Kural Motoru
-
-AI sağlayıcısı başarısız olduğunda **kural tabanlı analiz** devreye girer:
-
-| Koşul | Sonuç |
-|-------|-------|
-| Tamamlanma < %60 | ⚠️ Risk: "Sprint kapsamı çok agresif olabilir" |
-| Tamamlanma > %90 | ✅ Güçlü yan: "Mükemmel tamamlanma oranı" |
-| Velocity düşüyor (son 3 sprint) | ⚠️ Risk: "Velocity düşüş trendinde" |
-| Velocity artıyor | ✅ Güçlü yan: "Velocity iyileşme trendinde" |
-| Cycle time > 10 gün | ⚠️ Risk: "Yüksek cycle time, bottleneck olabilir" |
-| Cycle time < 3 gün | ✅ Güçlü yan: "Hızlı cycle time, verimli teslimat" |
-| Kapasite > %90 | 💡 "Sürdürülebilirse kapsam artışı düşünülebilir" |
-| Kapasite < %50 | ⚠️ "Düşük kullanım — engelleri ve kapsam doğruluğunu gözden geçirin" |
+- İlk Microsoft girişinde aynı e-postalı mevcut hesap varsa ona bağlanır; projeler ve geçmiş poker oyunları korunur.
+- E-postası farklı eski bir hesap varsa **Projeler → Eski hesabımı bağla** ile e-posta/şifresi girilerek projeleri, odaları, retroları ve AI ayarları Microsoft hesabına taşınır. Eski hesapla artık şifreyle girilemez.
+- Entra açıkken yeni e-posta/şifre kaydı kapanır (`AUTH_PASSWORD_SIGNUP` ile değiştirilebilir); mevcut şifreli hesaplar giriş yapmaya devam eder.
+- Projenin **görünen adı** (ör. "dev azure", "dtalm azure") düzenlenebilir; ADO çağrıları proje adını kullanmaya devam eder.
+- **Azure PAT** kullanıcı başına tektir. Panel açılınca kontrol edilir; yoksa ya da Azure DevOps kabul etmiyorsa (süresi dolmuş, iptal edilmiş) PAT istenir. Kaydedilen PAT, Azure DevOps'ta kullanıcının boardlarından birinde denenir, sonra kullanıcının tüm projelerine yazılır; yeni projeler de onu kullanır. Eski projelerde PAT varsa ilk açılışta en yenisi kullanıcının PAT'i olur.
 
 ---
 
@@ -770,6 +704,12 @@ https://dev.azure.com/{org}/{project}/_boards/...
 | `JWT_SECRET` | Express-session imzalama anahtarı | ✅ |
 | `ENCRYPTION_KEY` | PAT/API key şifreleme anahtarı (AES-256-GCM) | ✅ |
 | `FRONTEND_URL` | İzin verilen CORS origin'leri (virgülle ayrılmış) | ✅ |
+| `AUTH_MICROSOFT_ENTRA_ID_ID` / `_SECRET` / `_ISSUER` | Microsoft girişi: uygulama (client) ID, secret, `https://login.microsoftonline.com/<tenant-guid>/v2.0` | 🔶 Entra |
+| `AUTH_URL` | Uygulamanın genel adresi; redirect URI `<AUTH_URL>/api/auth/microsoft/callback` (varsayılan: ilk `FRONTEND_URL`) | ❌ |
+| `AUTH_ALLOWED_EMAIL_DOMAINS` | Microsoft ile girebilecek e-posta alan adları (virgülle) | ❌ |
+| `AUTH_PASSWORD_SIGNUP` | `true`/`false`: yeni şifreli kayıt (varsayılan: Entra yoksa açık, varsa kapalı) | ❌ |
+| `DGEN_SSO_URL` | DGen üzerinden Microsoft girişi: DGen'in genel adresi (`AUTH_URL`) | 🔶 DGen |
+| `DGEN_SSO_JWKS` | DGen'e erişilemiyorsa DGen'in `/api/auth/jwks` çıktısı | ❌ |
 | `NEXT_PUBLIC_BACKEND_URL` | Frontend→Backend base URL | ✅ |
 | `GEMINI_API_KEY` | Production'da AI için Gemini API anahtarı | 🔶 Prod |
 | `NGROK_AUTHTOKEN` | Electron public URL tüneli | 🔶 Electron |
@@ -782,16 +722,14 @@ https://dev.azure.com/{org}/{project}/_boards/...
 
 | Özellik | AI Destekli | Gerçek Zamanlı | Misafir Erişimi | ADO Entegrasyonu |
 |---------|:-----------:|:--------------:|:---------------:|:----------------:|
-| Kayıt / Giriş | ❌ | ❌ | — | ❌ |
+| Kayıt / Giriş (şifre veya Microsoft Entra) | ❌ | ❌ | — | ❌ |
 | Proje Yönetimi | ❌ | ❌ | ❌ | ✅ |
 | Planning Poker | ✅ | ✅ | ✅ | ✅ |
 | Story Point Tahmini | ✅ | ✅ (toplu) | 🔶 (delegated mod) | ✅ |
 | Puan Kaydetme | ❌ | ✅ | 🔶 (delegated mod) | ✅ |
 | Retrospektif Board | ✅ | ✅ | ✅ | ❌ |
 | Retro Trend Analizi | ✅ | ❌ | ❌ | ❌ |
-| Sprint Metrikleri | ❌ | ❌ | ❌ | ✅ |
-| Sprint AI İçgörüleri | ✅ | ❌ | ❌ | ✅ |
-| AI vs İnsan Karşılaştırma | ✅ | ❌ | ❌ | ✅ |
+| Tahmin Metrikleri (AI vs takım, takım bazında paylaşımlı) | ✅ | ❌ | ❌ | ✅ |
 | Çoklu Dil (TR/EN) | ✅ | ✅ | ✅ | — |
 
 ---

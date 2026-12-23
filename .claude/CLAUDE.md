@@ -43,7 +43,8 @@ docker-compose up --build
 - **Backend**: Express + TypeScript + Socket.IO + Sequelize (SQLite) on port 4000
 - **Frontend**: Next.js 14 App Router + React 18 + Tailwind CSS + next-intl (en/tr)
 - **Desktop**: Electron 31 wrapper that spawns backend & frontend as child processes + ngrok tunneling
-- **Auth**: Passport.js local strategy with express-session (7-day cookies)
+- **Auth**: JWT cookie (passport-jwt) after email/password or Microsoft Entra ID sign-in, directly (`services/entraAuth.ts`) or through DGen (`services/dgenSso.ts`); room guests join without an account
+- **PAT**: one per user (`services/userPat.ts`), checked with ADO and copied to all the user's projects; ADO calls read the project's PAT
 
 ### Request Flow
 In Docker/production: Browser → nginx (port 80) → backend (:4000) or frontend (:3000)
@@ -55,7 +56,10 @@ In Electron: `electron/src/proxy.ts` routes /api + /socket.io to backend
 - `app.ts` → Express setup: CORS, sessions, Passport, route mounts
 - `db/schema.ts` → all Sequelize model associations in one place
 - `db/models/` → User, Project, Sprint, Room, ReferenceScore, UserAISettings
-- `routes/` → auth, projects, rooms, ai
+- `routes/` → auth, projects, rooms, ai, metrics (estimation metrics only)
+- `services/teamGroup.ts` → which projects are the same ADO team; shared score data and hand-over on delete
+- `services/teamScores.ts` → `recordTeamScore`, the one place a saved poker score is written
+- `services/accountMerge.ts` → moves a legacy password account's data into an Entra account
 - `socket/index.ts` → all real-time voting logic (in-memory room state)
 - `services/aiService.ts` → AI estimation across providers
 - `services/azDevops.ts` → Azure DevOps REST API + PAT encryption

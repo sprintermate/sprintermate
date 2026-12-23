@@ -76,6 +76,8 @@ Copy `backend/.env.example` to `backend/.env` and set `JWT_SECRET`, `ENCRYPTION_
 | `JWT_SECRET`      | Secret for session signing                             |
 | `ENCRYPTION_KEY`  | AES-256-GCM key for encrypted Azure DevOps PAT storage |
 | `FRONTEND_URL`    | CORS origin(s) — comma-separated for multiple          |
+| `AUTH_MICROSOFT_ENTRA_ID_ID`, `_SECRET`, `_ISSUER` | Optional Microsoft (Entra ID) sign-in; see `backend/.env.example` |
+| `DGEN_SSO_URL` | Optional Microsoft sign-in through DGen, without a redirect URI of our own; see `backend/.env.example` |
 | `NGROK_AUTHTOKEN` | ngrok token (Docker only)                              |
 | `PORT`            | Backend port (default `4000`)                          |
 | `DB_PATH`         | SQLite file path (default `data/sprintermate.db`)      |

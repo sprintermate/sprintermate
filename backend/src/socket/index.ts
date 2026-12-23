@@ -1,9 +1,9 @@
 import { Server as HttpServer } from 'http';
 import { Server as SocketIOServer, Socket } from 'socket.io';
-import { randomUUID } from 'crypto';
 import type { AIEstimateResult } from '../services/aiService';
 import { updateWorkItemStoryPoints, patAuthHeader } from '../services/azDevops';
-import { Room, Project, WorkItemScoreRecord, WorkItemAIEstimate } from '../db/schema';
+import { Room, Project, WorkItemAIEstimate } from '../db/schema';
+import { recordTeamScore } from '../services/teamScores';
 import { decrypt } from '../utils/crypto';
 import { setIO } from './ioInstance';
 import { childLogger } from '../utils/logger';
@@ -465,7 +465,7 @@ export function initSocket(httpServer: HttpServer): SocketIOServer {
 
         const authHeader = patAuthHeader(pat);
 
-        await updateWorkItemStoryPoints(
+        const saved = await updateWorkItemStoryPoints(
           project.organization,
           project.name,
           Number(workItemId),
@@ -473,32 +473,17 @@ export function initSocket(httpServer: HttpServer): SocketIOServer {
           authHeader,
         );
 
-        // Upsert WorkItemScoreRecord — always under the original room owner's user_id
-        if (aiScore != null && Number.isFinite(aiScore)) {
-          const now = new Date().toISOString();
-          const existing = await WorkItemScoreRecord.findOne({
-            where: { project_id: roomRow.project_id, work_item_id: Number(workItemId) },
-          });
-          if (existing) {
-            await existing.update({
-              ai_score: aiScore,
-              user_avg_score: storyPoints,
-              sprint_id: roomRow.sprint_id ?? null,
-              updated_at: now,
-            });
-          } else {
-            await WorkItemScoreRecord.create({
-              id: randomUUID(),
-              project_id: roomRow.project_id,
-              work_item_id: Number(workItemId),
-              ai_score: aiScore,
-              user_avg_score: storyPoints,
-              sprint_id: roomRow.sprint_id ?? null,
-              created_at: now,
-              updated_at: now,
-            });
-          }
-        }
+        // Every team score counts for the metrics, with or without an AI estimate
+        const current = room.currentWorkItem?.id === Number(workItemId) ? room.currentWorkItem : null;
+        await recordTeamScore({
+          projectId: roomRow.project_id,
+          sprintId: roomRow.sprint_id ?? null,
+          workItemId: Number(workItemId),
+          storyPoints,
+          aiScore,
+          workItemType: saved.workItemType ?? current?.workItemType ?? null,
+          title: saved.title ?? current?.title ?? null,
+        });
 
         io.to(code).emit('work:score_saved', { workItemId: Number(workItemId), storyPoints });
         callback({ ok: true });

@@ -1,8 +1,8 @@
 import type { Metadata } from 'next';
-import { setRequestLocale } from 'next-intl/server';
+import { getTranslations, setRequestLocale } from 'next-intl/server';
 import { redirect } from 'next/navigation';
 import { cookies } from 'next/headers';
-import ProjectMetricsClient from '../../../../../components/ProjectMetricsClient';
+import EstimationMetricsClient, { MetricsProject } from '../../../../../components/EstimationMetricsClient';
 import { ThemeToggle } from '../../../../../components/ThemeProvider';
 
 export const metadata: Metadata = {
@@ -33,44 +33,28 @@ async function getUser(cookieHeader: string): Promise<UserSession | null> {
   }
 }
 
-async function getProject(cookieHeader: string, projectId: string): Promise<Project | null> {
+async function getProjects(cookieHeader: string): Promise<Project[]> {
   try {
     const res = await fetch(`${process.env.BACKEND_URL}/api/projects`, {
       headers: { Cookie: cookieHeader },
       cache: 'no-store',
     });
-    if (!res.ok) return null;
-    const projects = await res.json() as Project[];
-    return projects.find((p) => p.id === projectId) || null;
+    if (!res.ok) return [];
+    return await res.json() as Project[];
   } catch {
-    return null;
+    return [];
   }
 }
 
 interface Project {
   id: string;
   name: string;
+  display_name: string | null;
   organization: string;
   team: string | null;
   ado_url: string | null;
   hasPat?: boolean;
   created_at: string;
-}
-
-async function getSprints(cookieHeader: string, projectId: string) {
-  try {
-    const res = await fetch(
-      `${process.env.BACKEND_URL}/api/projects/${projectId}/sprints`,
-      {
-        headers: { Cookie: cookieHeader },
-        cache: 'no-store',
-      }
-    );
-    if (!res.ok) return [];
-    return res.json();
-  } catch {
-    return [];
-  }
 }
 
 export default async function ProjectMetricsPage({ params }: Props) {
@@ -85,10 +69,9 @@ export default async function ProjectMetricsPage({ params }: Props) {
     redirect(`/${locale}/login`);
   }
 
-  const [project, sprints] = await Promise.all([
-    getProject(cookieHeader, projectId),
-    getSprints(cookieHeader, projectId),
-  ]);
+  const projects = await getProjects(cookieHeader);
+  const project = projects.find((p) => p.id === projectId) || null;
+  const t = await getTranslations('metrics');
 
   if (!project) {
     redirect(`/${locale}/dashboard`);
@@ -112,9 +95,9 @@ export default async function ProjectMetricsPage({ params }: Props) {
             
             <div className="hidden sm:flex items-center gap-2 text-sm text-gray-500 dark:text-slate-400">
               <span>/</span>
-              <span className="font-medium text-indigo-600 dark:text-indigo-400">{project.name}</span>
+              <span className="font-medium text-indigo-600 dark:text-indigo-400">{project.display_name || project.name}</span>
               <span>/</span>
-              <span className="font-medium text-gray-700 dark:text-slate-300">Metrics</span>
+              <span className="font-medium text-gray-700 dark:text-slate-300">{t('title')}</span>
             </div>
           </div>
 
@@ -138,11 +121,17 @@ export default async function ProjectMetricsPage({ params }: Props) {
 
       {/* Main Content */}
       <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
-        <ProjectMetricsClient 
+        <EstimationMetricsClient
           projectId={projectId}
-          projectName={project.name}
-          sprints={sprints}
           locale={locale}
+          projects={projects.map((p): MetricsProject => ({
+            id: p.id,
+            name: p.name,
+            display_name: p.display_name,
+            organization: p.organization,
+            team: p.team,
+            hasPat: p.hasPat,
+          }))}
         />
       </main>
     </div>

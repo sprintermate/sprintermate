@@ -9,6 +9,7 @@ const BACKEND = process.env.NEXT_PUBLIC_BACKEND_URL ?? '';
 interface Project {
   id: string;
   name: string;
+  display_name?: string | null;
   organization: string;
   team: string | null;
   ado_url: string | null;
@@ -47,6 +48,7 @@ interface Props {
 
 export default function CreateRoomModal({ initialProjects, onClose }: Props) {
   const t = useTranslations('createRoom');
+  const tPat = useTranslations('pat');
   const router = useRouter();
 
   // Step state
@@ -217,8 +219,8 @@ export default function CreateRoomModal({ initialProjects, onClose }: Props) {
         body: JSON.stringify({ pat: pat.trim() }),
       });
       if (!res.ok) {
-        const d = await res.json();
-        setPatError(d.error ?? t('errorSavePat'));
+        const d = await res.json().catch(() => ({})) as { error?: string; code?: string };
+        setPatError(d.code === 'PAT_INVALID' ? tPat('errorInvalid') : d.error ?? t('errorSavePat'));
         return;
       }
       await fetchSprints(savedProject.id);
@@ -372,8 +374,8 @@ export default function CreateRoomModal({ initialProjects, onClose }: Props) {
                         className="mt-0.5 accent-cyan-500 dark:accent-indigo-500"
                       />
                       <div>
-                        <p className="text-gray-900 dark:text-white text-sm font-medium">{p.name}</p>
-                        <p className="text-gray-500 dark:text-slate-500 text-xs">{p.organization}{p.team ? ` · ${p.team}` : ''}</p>
+                        <p className="text-gray-900 dark:text-white text-sm font-medium">{p.display_name || p.name}</p>
+                        <p className="text-gray-500 dark:text-slate-500 text-xs">{p.display_name ? `${p.name} · ` : ''}{p.organization}{p.team ? ` · ${p.team}` : ''}</p>
                       </div>
                     </label>
                   ))}

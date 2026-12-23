@@ -21,6 +21,17 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
   };
 }
 
+/** Whether password sign-up is open (closed once Microsoft sign-in is configured). */
+async function passwordSignupOpen(): Promise<boolean> {
+  try {
+    const res = await fetch(`${process.env.BACKEND_URL}/api/auth/providers`, { cache: 'no-store' });
+    if (res.ok) return ((await res.json()) as { passwordSignup?: boolean }).passwordSignup !== false;
+  } catch {
+    // Backend unreachable: show the form; the backend still decides.
+  }
+  return true;
+}
+
 export default async function RegisterPage({ params }: Props) {
   const { locale } = await params;
   setRequestLocale(locale);
@@ -40,6 +51,7 @@ export default async function RegisterPage({ params }: Props) {
   }
 
   const t = await getTranslations('register');
+  const signupOpen = await passwordSignupOpen();
 
   return (
     <div className="min-h-screen flex items-center justify-center bg-gray-50 dark:bg-slate-950 px-4">
@@ -62,7 +74,21 @@ export default async function RegisterPage({ params }: Props) {
 
         {/* Register card */}
         <div className="bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-2xl p-8 space-y-6 shadow-xl">
-          <RegisterForm locale={locale} />
+          {signupOpen ? (
+            <RegisterForm locale={locale} />
+          ) : (
+            <div className="text-center space-y-4">
+              <p className="text-lg font-semibold text-gray-900 dark:text-white">{t('closedTitle')}</p>
+              <p className="text-sm text-gray-500 dark:text-slate-400">{t('closedDescription')}</p>
+              <Link
+                href="/login"
+                locale={locale}
+                className="inline-block px-4 py-2 rounded-lg bg-cyan-600 hover:bg-cyan-500 dark:bg-indigo-600 dark:hover:bg-indigo-500 text-white text-sm font-medium transition-colors"
+              >
+                {t('goToLogin')}
+              </Link>
+            </div>
+          )}
           <p className="text-center text-gray-400 dark:text-slate-500 text-sm">
             {t('hasAccount')}{' '}
             <Link href="/login" locale={locale} className="text-cyan-600 hover:text-cyan-500 dark:text-indigo-400 dark:hover:text-indigo-300 underline underline-offset-2">

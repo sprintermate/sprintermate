@@ -10,6 +10,7 @@ const BACKEND = process.env.NEXT_PUBLIC_BACKEND_URL ?? '';
 interface Project {
   id: string;
   name: string;
+  display_name?: string | null;
 }
 
 interface Props {
@@ -107,7 +108,7 @@ export default function CreateRetroModal({ locale, onClose }: Props) {
               >
                 <option value="">{t('createProjectNone')}</option>
                 {projects.map(p => (
-                  <option key={p.id} value={p.id}>{p.name}</option>
+                  <option key={p.id} value={p.id}>{p.display_name || p.name}</option>
                 ))}
               </select>
             </div>

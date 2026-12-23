@@ -49,6 +49,8 @@ export default function RegisterForm({ locale }: Props) {
 
       if (res.status === 409) {
         setError(t('error.email_taken'));
+      } else if (res.status === 403) {
+        setError(t('error.signup_disabled'));
       } else {
         setError(t('error.unknown'));
       }
