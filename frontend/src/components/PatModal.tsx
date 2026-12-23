@@ -33,9 +33,12 @@ export default function PatModal({ status, organization, onSaved, onClose }: Pro
         credentials: 'include',
         body: JSON.stringify({ pat: pat.trim() }),
       });
-      const data = await res.json().catch(() => ({})) as { status?: PatStatus; code?: string };
+      const data = await res.json().catch(() => ({})) as { status?: PatStatus; code?: string; boards?: string[] };
       if (!res.ok) {
-        setError(data.code === 'PAT_INVALID' ? t('errorInvalid') : t('errorSave'));
+        if (data.code !== 'PAT_INVALID') { setError(t('errorSave')); return; }
+        // Name the organizations/projects tried: a PAT made for another organization fails here
+        const tried = (data.boards ?? []).slice(0, 5);
+        setError(tried.length ? `${t('errorInvalid')} ${t('triedBoards', { boards: tried.join(', ') })}` : t('errorInvalid'));
         return;
       }
       setPat('');

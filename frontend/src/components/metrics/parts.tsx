@@ -37,22 +37,6 @@ export function median(xs: number[]): number | null {
 export const isoDay = (d: Date) =>
   `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 
-/** Day-precision date arithmetic on YYYY-MM-DD strings, in UTC so DST never shifts a day. */
-export function addDays(day: string, n: number): string {
-  const d = new Date(`${day}T00:00:00Z`);
-  d.setUTCDate(d.getUTCDate() + n);
-  return d.toISOString().slice(0, 10);
-}
-
-export function addYears(day: string, n: number): string {
-  const [y, m, d] = day.split('-').map(Number);
-  const last = new Date(Date.UTC(y + n, m, 0)).getUTCDate(); // 29 Feb → 28 Feb
-  return `${y + n}-${String(m).padStart(2, '0')}-${String(Math.min(d, last)).padStart(2, '0')}`;
-}
-
-export const daysBetween = (from: string, to: string) =>
-  Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 864e5);
-
 // ── Pieces ───────────────────────────────────────────────────────────────────
 
 // `group` is for composite controls (the multi-selects): they hold their own

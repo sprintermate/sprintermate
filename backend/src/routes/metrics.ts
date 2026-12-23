@@ -1,5 +1,5 @@
 import { createHash } from 'crypto';
-import { Router } from 'express';
+import { Router, Request, Response } from 'express';
 import { Op } from 'sequelize';
 import requireAuth from '../middleware/requireAuth';
 import { Project, Sprint, User, WorkItemScoreRecord, WorkItemAIEstimate } from '../db/schema';
@@ -11,6 +11,7 @@ import {
   listWorkItemTypes,
   queryWorkItemIds,
   wiqlString,
+  AdoSprint,
   AdoWorkItemFacts,
   AdoWorkItemTypeInfo,
 } from '../services/azDevops';
@@ -228,89 +229,126 @@ interface BoardItem {
   iterationStart: string | null;
 }
 
-type BoardBasis = 'iteration' | 'closed' | 'created';
-const BOARD_BASES: ReadonlySet<string> = new Set<BoardBasis>(['iteration', 'closed', 'created']);
-const DAY = /^\d{4}-\d{2}-\d{2}$/;
+const SPRINT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const MAX_SPRINTS = 60;
 const BOARD_TOP = 20000;
-const BOARD_MAX_DAYS = 3700; // about ten years
-const BOARD_TTL_MS = 5 * 60_000;
+const ADO_TTL_MS = 5 * 60_000;
 const boardCache = new Map<string, { at: number; body: unknown }>();
+const sprintCache = new Map<string, { at: number; sprints: AdoSprint[] }>();
 
-/** A real calendar day as YYYY-MM-DD (2025-02-30 is not one). */
-function isDay(s: string): boolean {
-  if (!DAY.test(s)) return false;
-  const t = Date.parse(`${s}T00:00:00Z`);
-  return !Number.isNaN(t) && new Date(t).toISOString().slice(0, 10) === s;
+function remember<T>(cache: Map<string, T>, key: string, value: T): void {
+  cache.set(key, value);
+  if (cache.size > 100) cache.delete(cache.keys().next().value as string);
+}
+
+/** ADO refused the PAT (expired, revoked, no access), or another ADO failure. */
+function adoError(err: any): { error: string; message: string } {
+  const message = String(err?.message ?? err);
+  return { error: /\b(401|403)\b|non-JSON response/.test(message) ? 'pat_refused' : 'ado_error', message };
+}
+
+/** The user's project with its ADO auth, and a fingerprint of its ADO settings for cache keys. */
+async function boardContext(req: Request, res: Response) {
+  const projectRow = await Project.findOne({ where: { id: req.params.projectId, user_id: req.user!.id } });
+  if (!projectRow) {
+    res.status(404).json({ error: 'Project not found' });
+    return null;
+  }
+  const project = projectRow.get({ plain: true }) as ProjectRow;
+  const authHeader = projectAuthHeader(project);
+  if (!authHeader) {
+    res.status(400).json({ error: 'no_pat' });
+    return null;
+  }
+  // A changed PAT or ADO target must not be answered from a cache
+  const settings = createHash('sha256')
+    .update([project.organization, project.name, teamNameOf(project), project.encrypted_pat ?? ''].join('\n'))
+    .digest('hex')
+    .slice(0, 16);
+  return { project, authHeader, settings, team: teamNameOf(project) };
+}
+
+/** The team's sprints, newest first (undated ones last); cached for five minutes. */
+async function teamSprints(ctx: NonNullable<Awaited<ReturnType<typeof boardContext>>>, refresh: boolean): Promise<AdoSprint[]> {
+  const key = `${ctx.project.id}|${ctx.settings}`;
+  const cached = sprintCache.get(key);
+  if (cached && !refresh && Date.now() - cached.at < ADO_TTL_MS) return cached.sprints;
+  const sprints = (await listSprints(ctx.project.organization, ctx.project.name, ctx.team, ctx.authHeader))
+    .sort((a, b) => (b.startDate ?? '').localeCompare(a.startDate ?? ''));
+  remember(sprintCache, key, { at: Date.now(), sprints });
+  return sprints;
 }
 
 /**
- * GET /api/metrics/projects/:projectId/board?from=YYYY-MM-DD&to=YYYY-MM-DD&basis=iteration|closed|created
+ * GET /api/metrics/projects/:projectId/sprints[?refresh=1]
  *
- * Every work item on the team's board (its area paths) with story points whose
- * date falls in the range, whether or not it was scored in Sprintermate:
- * - iteration: the item sits in a team sprint that starts in the range
- * - closed / created: the item's closed or created date is in the range
- * Removed items are left out. Read with the project's own PAT; answers are
- * cached for five minutes (refresh=1 skips the cache).
+ * The team's sprints in Azure DevOps (id, name, path, start and finish dates),
+ * newest first: what the metrics page offers to pick from.
+ */
+router.get('/projects/:projectId/sprints', async (req, res) => {
+  try {
+    const ctx = await boardContext(req, res);
+    if (!ctx) return;
+    try {
+      const sprints = await teamSprints(ctx, req.query.refresh === '1');
+      res.json({
+        sprints: sprints.map(s => ({ id: s.id, name: s.name, path: s.path, startDate: s.startDate ?? null, finishDate: s.finishDate ?? null })),
+      });
+    } catch (err) {
+      res.status(502).json(adoError(err));
+    }
+  } catch (err: any) {
+    log.error('Error listing sprints for metrics', { err });
+    res.status(500).json({ error: err.message ?? 'Failed to list sprints' });
+  }
+});
+
+/**
+ * GET /api/metrics/projects/:projectId/board?sprints=<id>,<id>[&refresh=1]
+ *
+ * Every work item on the team's board (its area paths) with story points in
+ * the given team sprints (ADO iteration ids), whether or not it was scored in
+ * Sprintermate. Removed items are left out. Read with the project's own PAT;
+ * answers are cached for five minutes (refresh=1 skips the cache).
  */
 router.get('/projects/:projectId/board', async (req, res) => {
-  const userId = req.user!.id;
-  const from = String(req.query.from ?? '');
-  const to = String(req.query.to ?? '');
-  const basis = String(req.query.basis ?? 'iteration') as BoardBasis;
-  if (!isDay(from) || !isDay(to) || from > to || !BOARD_BASES.has(basis)) {
-    res.status(400).json({ error: 'invalid_range' });
+  const requested = Array.from(new Set(String(req.query.sprints ?? '').split(',').map(s => s.trim().toLowerCase()).filter(Boolean)));
+  if (requested.length === 0 || requested.length > MAX_SPRINTS || !requested.every(id => SPRINT_ID.test(id))) {
+    res.status(400).json({ error: 'invalid_sprints' });
     return;
   }
-  if ((Date.parse(to) - Date.parse(from)) / 864e5 > BOARD_MAX_DAYS) {
-    res.status(400).json({ error: 'range_too_long' });
-    return;
-  }
+  requested.sort();
+  const refresh = req.query.refresh === '1';
 
   try {
-    const projectRow = await Project.findOne({ where: { id: req.params.projectId, user_id: userId } });
-    if (!projectRow) {
-      res.status(404).json({ error: 'Project not found' });
-      return;
-    }
-    const project = projectRow.get({ plain: true }) as ProjectRow;
-    const authHeader = projectAuthHeader(project);
-    if (!authHeader) {
-      res.status(400).json({ error: 'no_pat' });
-      return;
-    }
-
-    // A changed PAT or ADO target must not be answered from the cache
-    const settings = createHash('sha256')
-      .update([project.organization, project.name, teamNameOf(project), project.encrypted_pat ?? ''].join('\n'))
-      .digest('hex')
-      .slice(0, 16);
-    const cacheKey = [project.id, settings, basis, from, to].join('|');
+    const ctx = await boardContext(req, res);
+    if (!ctx) return;
+    const cacheKey = [ctx.project.id, ctx.settings, requested.join(',')].join('|');
     const cached = boardCache.get(cacheKey);
-    if (cached && req.query.refresh !== '1' && Date.now() - cached.at < BOARD_TTL_MS) {
+    if (cached && !refresh && Date.now() - cached.at < ADO_TTL_MS) {
       res.json(cached.body);
       return;
     }
 
-    const org = project.organization;
-    const adoProject = project.name;
-    const team = teamNameOf(project);
+    const org = ctx.project.organization;
+    const adoProject = ctx.project.name;
 
     let scope: Awaited<ReturnType<typeof getTeamFieldValues>>;
-    let sprints: Awaited<ReturnType<typeof listSprints>>;
+    let sprints: AdoSprint[];
     let types: AdoWorkItemTypeInfo[];
     try {
       [scope, sprints, types] = await Promise.all([
-        getTeamFieldValues(org, adoProject, team, authHeader),
-        listSprints(org, adoProject, team, authHeader),
-        listWorkItemTypes(org, adoProject, authHeader),
+        getTeamFieldValues(org, adoProject, ctx.team, ctx.authHeader),
+        teamSprints(ctx, refresh),
+        listWorkItemTypes(org, adoProject, ctx.authHeader),
       ]);
-    } catch (err: any) {
-      res.status(502).json({ error: 'ado_error', message: String(err?.message ?? err) });
+    } catch (err) {
+      res.status(502).json(adoError(err));
       return;
     }
 
     const iterationByPath = new Map(sprints.map(s => [s.path.toLowerCase(), s]));
+    const selected = sprints.filter(s => requested.includes(s.id.toLowerCase()));
     const removedStates = Array.from(new Set(
       types.flatMap(t => t.states.filter(st => st.category === 'Removed').map(st => st.name)),
     ));
@@ -323,37 +361,26 @@ router.get('/projects/:projectId/board', async (req, res) => {
         : `[${field}] = ${wiqlString(v.value)}`))
       .join(' OR ');
 
-    let dateClause: string | null;
-    if (basis === 'iteration') {
-      const paths = sprints
-        .filter(s => s.startDate && s.startDate.slice(0, 10) >= from && s.startDate.slice(0, 10) <= to)
-        .map(s => s.path);
-      dateClause = paths.length ? `[System.IterationPath] IN (${paths.map(wiqlString).join(', ')})` : null;
-    } else {
-      const dateField = basis === 'closed' ? 'Microsoft.VSTS.Common.ClosedDate' : 'System.CreatedDate';
-      dateClause = `[${dateField}] >= ${wiqlString(from)} AND [${dateField}] <= ${wiqlString(to)}`;
-    }
-
     let ids: number[] = [];
-    if (scopeClause && dateClause) {
+    if (scopeClause && selected.length > 0) {
       const query = [
         'SELECT [System.Id] FROM WorkItems',
         'WHERE [System.TeamProject] = @project',
         `AND (${scopeClause})`,
         'AND [Microsoft.VSTS.Scheduling.StoryPoints] > 0',
         removedStates.length ? `AND [System.State] NOT IN (${removedStates.map(wiqlString).join(', ')})` : '',
-        `AND ${dateClause}`,
+        `AND [System.IterationPath] IN (${selected.map(s => wiqlString(s.path)).join(', ')})`,
         'ORDER BY [System.Id]',
       ].filter(Boolean).join(' ');
       try {
-        ids = await queryWorkItemIds(org, adoProject, query, authHeader, BOARD_TOP);
-      } catch (err: any) {
-        res.status(502).json({ error: 'ado_error', message: String(err?.message ?? err) });
+        ids = await queryWorkItemIds(org, adoProject, query, ctx.authHeader, BOARD_TOP);
+      } catch (err) {
+        res.status(502).json(adoError(err));
         return;
       }
     }
 
-    const facts = await getWorkItemFacts(org, adoProject, ids, authHeader);
+    const facts = await getWorkItemFacts(org, adoProject, ids, ctx.authHeader);
     const items: BoardItem[] = [];
     for (const id of ids) {
       const f = facts.get(id);
@@ -375,15 +402,14 @@ router.get('/projects/:projectId/board', async (req, res) => {
     }
 
     const body = {
-      range: { from, to, basis },
+      sprints: selected.map(s => s.id),
       items,
       truncated: ids.length >= BOARD_TOP,
       excludedStates: removedStates,
       scope: { field, values: scope.values.map(v => v.value) },
       options: { workItemTypes: types },
     };
-    boardCache.set(cacheKey, { at: Date.now(), body });
-    if (boardCache.size > 100) boardCache.delete(boardCache.keys().next().value as string);
+    remember(boardCache, cacheKey, { at: Date.now(), body });
     res.json(body);
   } catch (err: any) {
     log.error('Error building board metrics', { err });
