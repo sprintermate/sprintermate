@@ -7,7 +7,23 @@ import LoginForm from '@/components/LoginForm';
 
 type Props = {
   params: Promise<{ locale: string }>;
+  searchParams: Promise<{ error?: string }>;
 };
+
+interface AuthProviders {
+  microsoft: boolean;
+  passwordSignup: boolean;
+}
+
+async function getProviders(): Promise<AuthProviders> {
+  try {
+    const res = await fetch(`${process.env.BACKEND_URL}/api/auth/providers`, { cache: 'no-store' });
+    if (res.ok) return await res.json() as AuthProviders;
+  } catch {
+    // Backend unreachable: offer the password form only.
+  }
+  return { microsoft: false, passwordSignup: true };
+}
 
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const { locale } = await params;
@@ -21,8 +37,9 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
   };
 }
 
-export default async function LoginPage({ params }: Props) {
+export default async function LoginPage({ params, searchParams }: Props) {
   const { locale } = await params;
+  const { error } = await searchParams;
   setRequestLocale(locale);
 
   // If the user already has a valid session, skip the login screen.
@@ -40,6 +57,7 @@ export default async function LoginPage({ params }: Props) {
   }
 
   const t = await getTranslations('login');
+  const providers = await getProviders();
 
   return (
     <div className="min-h-screen flex items-center justify-center bg-gray-50 dark:bg-slate-950 px-4">
@@ -62,13 +80,15 @@ export default async function LoginPage({ params }: Props) {
 
         {/* Sign-in card */}
         <div className="bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-2xl p-8 space-y-6 shadow-xl">
-          <LoginForm locale={locale} />
-          <p className="text-center text-gray-400 dark:text-slate-500 text-sm">
-            {t('noAccount')}{' '}
-            <Link href="/register" locale={locale} className="text-cyan-600 hover:text-cyan-500 dark:text-indigo-400 dark:hover:text-indigo-300 underline underline-offset-2">
-              {t('register')}
-            </Link>
-          </p>
+          <LoginForm locale={locale} microsoft={providers.microsoft} initialError={error ?? null} />
+          {providers.passwordSignup && (
+            <p className="text-center text-gray-400 dark:text-slate-500 text-sm">
+              {t('noAccount')}{' '}
+              <Link href="/register" locale={locale} className="text-cyan-600 hover:text-cyan-500 dark:text-indigo-400 dark:hover:text-indigo-300 underline underline-offset-2">
+                {t('register')}
+              </Link>
+            </p>
+          )}
         </div>
 
         <p className="text-center text-gray-400 dark:text-slate-600 text-xs">

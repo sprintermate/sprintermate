@@ -23,7 +23,10 @@ interface RoomInfo {
   moderatorId: string;
   isModerator: boolean;
   projectId?: string | null;
+  /** Azure DevOps project name (used for ADO links) */
   projectName: string;
+  /** The room owner's label for the project */
+  projectDisplayName?: string;
   organization: string;
   sprintName: string;
 }
@@ -684,7 +687,7 @@ export default function RoomClient({ room, user, locale }: Props) {
               </div>
             </a>
             <div className="min-w-0 hidden sm:block">
-              <div className="text-gray-900 dark:text-white font-semibold text-sm truncate">{room.projectName}</div>
+              <div className="text-gray-900 dark:text-white font-semibold text-sm truncate">{room.projectDisplayName || room.projectName}</div>
               <div className="text-gray-400 dark:text-slate-500 text-xs truncate">{room.sprintName}</div>
             </div>
           </div>

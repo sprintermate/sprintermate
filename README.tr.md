@@ -76,6 +76,7 @@ ngrok http 3000
 | `JWT_SECRET`      | Oturum imzalama için gizli anahtar                     |
 | `ENCRYPTION_KEY`  | Azure DevOps PAT şifrelemesi için AES-256-GCM anahtarı |
 | `FRONTEND_URL`    | CORS kaynakları — birden fazla için virgülle ayırın    |
+| `AUTH_MICROSOFT_ENTRA_ID_ID`, `_SECRET`, `_ISSUER` | İsteğe bağlı Microsoft (Entra ID) girişi; bkz. `backend/.env.example` |
 | `NGROK_AUTHTOKEN` | ngrok token'ı (yalnızca Docker)                        |
 | `PORT`            | Backend portu (varsayılan `4000`)                      |
 | `DB_PATH`         | SQLite dosya yolu (varsayılan `data/sprintermate.db`)  |

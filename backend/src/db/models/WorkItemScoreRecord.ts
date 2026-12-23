@@ -1,14 +1,22 @@
 import { Model, DataTypes } from 'sequelize';
 import sequelize from '../database';
 
-/** Persisted scoring record for a work item - stores AI estimate vs user final score. */
+/**
+ * The story points a team settled on for a work item in a poker room, with the
+ * AI estimate when one existed. `user_avg_score` is the team's final score (the
+ * value written to Azure DevOps). One row per (project_id, work_item_id); the
+ * metrics page merges the rows of every project that points at the same ADO team.
+ */
 class WorkItemScoreRecord extends Model {
   declare id: string;
   declare project_id: string;
   declare work_item_id: number;
-  declare ai_score: number;
+  declare ai_score: number | null;
   declare user_avg_score: number;
   declare sprint_id: string | null;
+  /** ADO work item type and title when the score was saved, used when ADO cannot be reached. */
+  declare work_item_type: string | null;
+  declare title: string | null;
   declare created_at: string;
   declare updated_at: string;
 }
@@ -29,13 +37,21 @@ WorkItemScoreRecord.init(
     },
     ai_score: {
       type: DataTypes.REAL,
-      allowNull: false,
+      allowNull: true,
     },
     user_avg_score: {
       type: DataTypes.REAL,
       allowNull: false,
     },
     sprint_id: {
+      type: DataTypes.TEXT,
+      allowNull: true,
+    },
+    work_item_type: {
+      type: DataTypes.TEXT,
+      allowNull: true,
+    },
+    title: {
       type: DataTypes.TEXT,
       allowNull: true,
     },

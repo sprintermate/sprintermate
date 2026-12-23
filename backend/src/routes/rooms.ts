@@ -1,7 +1,8 @@
 import { Router } from 'express';
 import { randomBytes, randomUUID } from 'crypto';
 import requireAuth from '../middleware/requireAuth';
-import { Project, Sprint, Room, WorkItemScoreRecord } from '../db/schema';
+import { Project, Sprint, Room } from '../db/schema';
+import { recordTeamScore } from '../services/teamScores';
 import { getWorkItemDetail, getWorkItemListForIteration, patAuthHeader, updateWorkItemStoryPoints, addWorkItemComment } from '../services/azDevops';
 import { decrypt } from '../utils/crypto';
 import { getActiveModerator } from '../socket/index';
@@ -61,7 +62,7 @@ router.get('/', requireAuth, async (req, res) => {
   const rooms = await Room.findAll({
     where: { moderator_id: userId },
     include: [
-      { model: Project, attributes: ['name', 'organization'] },
+      { model: Project, attributes: ['name', 'display_name', 'organization'] },
       { model: Sprint, as: 'sprint', attributes: ['name'] },
     ],
     order: [['created_at', 'DESC']],
@@ -74,7 +75,7 @@ router.get('/', requireAuth, async (req, res) => {
       code: plain.code,
       status: plain.status,
       created_at: plain.created_at,
-      project_name: plain.project?.name ?? '',
+      project_name: plain.project?.display_name || plain.project?.name || '',
       organization: plain.project?.organization ?? '',
       sprint_name: plain.sprint?.name ?? '',
     };
@@ -131,6 +132,7 @@ router.get('/:code', async (req, res) => {
     // Only the moderator needs the project id (e.g. to update its ADO PAT from the room)
     projectId: isModerator ? room.project_id : null,
     projectName: (project as any)?.name ?? '',
+    projectDisplayName: (project as any)?.display_name || (project as any)?.name || '',
     organization: (project as any)?.organization ?? '',
     sprintName: (sprint as any)?.name ?? '',
     adoSprintId: (sprint as any)?.ado_sprint_id ?? null,
@@ -294,7 +296,7 @@ router.patch('/:code/work-items/:workItemId', requireAuth, async (req, res) => {
   }
 
   try {
-    await updateWorkItemStoryPoints(
+    const saved = await updateWorkItemStoryPoints(
       projectPlain.organization,
       projectPlain.name,
       Number(workItemId),
@@ -302,32 +304,16 @@ router.patch('/:code/work-items/:workItemId', requireAuth, async (req, res) => {
       authHeader,
     );
 
-    // Upsert score record if AI score is available
-    if (aiScore != null && Number.isFinite(aiScore)) {
-      const now = new Date().toISOString();
-      const existing = await WorkItemScoreRecord.findOne({
-        where: { project_id: room.project_id, work_item_id: Number(workItemId) },
-      });
-      if (existing) {
-        await existing.update({
-          ai_score: aiScore,
-          user_avg_score: storyPoints,
-          sprint_id: room.sprint_id ?? null,
-          updated_at: now,
-        });
-      } else {
-        await WorkItemScoreRecord.create({
-          id: randomUUID(),
-          project_id: room.project_id,
-          work_item_id: Number(workItemId),
-          ai_score: aiScore,
-          user_avg_score: storyPoints,
-          sprint_id: room.sprint_id ?? null,
-          created_at: now,
-          updated_at: now,
-        });
-      }
-    }
+    // Every team score counts for the metrics, with or without an AI estimate
+    await recordTeamScore({
+      projectId: room.project_id,
+      sprintId: room.sprint_id ?? null,
+      workItemId: Number(workItemId),
+      storyPoints,
+      aiScore,
+      workItemType: saved.workItemType,
+      title: saved.title,
+    });
 
     try {
       getIO().to(code).emit('work:score_saved', { workItemId: Number(workItemId), storyPoints });

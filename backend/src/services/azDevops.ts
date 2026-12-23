@@ -440,65 +440,257 @@ export async function getWorkItemListForIteration(
   return mapped;
 }
 
-export interface AdoWorkItemTitle {
+export interface AdoWorkItemFacts {
   id: number;
   title: string;
   state: string;
   workItemType: string;
+  storyPoints: number | null;
+  createdDate: string | null;
+  closedDate: string | null;
+  iterationPath: string | null;
+  areaPath: string | null;
 }
 
+const WORK_ITEM_FACT_FIELDS = [
+  'System.Id',
+  'System.Title',
+  'System.State',
+  'System.WorkItemType',
+  'System.CreatedDate',
+  'Microsoft.VSTS.Common.ClosedDate',
+  'System.IterationPath',
+  'System.AreaPath',
+  'Microsoft.VSTS.Scheduling.StoryPoints',
+];
+
 /**
- * Lightweight batch lookup of title/state/type for a specific set of work item IDs,
- * regardless of which sprint they currently belong to. Used to enrich locally stored
- * records (e.g. AI vs team score history) with human-readable labels.
+ * Batch lookup of the fields the estimation metrics filter and group on, for a
+ * set of work item ids wherever they now live. Deleted or unreadable ids are
+ * skipped (errorPolicy "omit") instead of failing their whole batch.
+ *
+ * Throws when ADO rejects the credentials, so the caller can say so; other
+ * failures of a batch leave its ids out of the result.
  */
-export async function getWorkItemTitles(
+export async function getWorkItemFacts(
   organization: string,
   project: string,
   ids: number[],
   authHeader: string,
-): Promise<Map<number, AdoWorkItemTitle>> {
-  const result = new Map<number, AdoWorkItemTitle>();
-  if (ids.length === 0) return result;
+): Promise<Map<number, AdoWorkItemFacts>> {
+  const result = new Map<number, AdoWorkItemFacts>();
+  const unique = Array.from(new Set(ids));
+  if (unique.length === 0) return result;
 
   const batchUrl = `https://dev.azure.com/${encodeURIComponent(organization)}/${encodeURIComponent(project)}/_apis/wit/workitemsbatch?api-version=7.1`;
-
   const BATCH_SIZE = 200;
-  for (let i = 0; i < ids.length; i += BATCH_SIZE) {
-    const chunk = ids.slice(i, i + BATCH_SIZE);
-    try {
-      const res = await fetch(batchUrl, {
-        method: 'POST',
-        headers: {
-          Authorization: authHeader,
-          'Content-Type': 'application/json',
-          Accept: 'application/json',
-        },
-        body: JSON.stringify({
-          ids: chunk,
-          fields: ['System.Id', 'System.Title', 'System.State', 'System.WorkItemType'],
-        }),
-        redirect: 'error',
+  const chunks: number[][] = [];
+  for (let i = 0; i < unique.length; i += BATCH_SIZE) chunks.push(unique.slice(i, i + BATCH_SIZE));
+
+  const fetchChunk = async (chunk: number[]) => {
+    const res = await fetch(batchUrl, {
+      method: 'POST',
+      headers: {
+        Authorization: authHeader,
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify({ ids: chunk, fields: WORK_ITEM_FACT_FIELDS, errorPolicy: 'omit' }),
+      redirect: 'error',
+    });
+    if (res.status === 401 || res.status === 403) {
+      throw new Error(`Azure DevOps returned ${res.status} for work items; check the project's PAT (vso.work scope).`);
+    }
+    if (!res.ok) {
+      log.warn('work item batch failed', { status: res.status, count: chunk.length });
+      return;
+    }
+    const data = await res.json() as { value?: Array<{ id?: number; fields?: Record<string, unknown> } | null> };
+    for (const item of data.value ?? []) {
+      if (!item?.id) continue; // omitted (deleted or no access)
+      const f = item.fields ?? {};
+      const sp = f['Microsoft.VSTS.Scheduling.StoryPoints'];
+      result.set(item.id, {
+        id: item.id,
+        title: String(f['System.Title'] ?? ''),
+        state: String(f['System.State'] ?? ''),
+        workItemType: String(f['System.WorkItemType'] ?? ''),
+        storyPoints: typeof sp === 'number' ? sp : null,
+        createdDate: (f['System.CreatedDate'] as string | undefined) ?? null,
+        closedDate: (f['Microsoft.VSTS.Common.ClosedDate'] as string | undefined) ?? null,
+        iterationPath: (f['System.IterationPath'] as string | undefined) ?? null,
+        areaPath: (f['System.AreaPath'] as string | undefined) ?? null,
       });
+    }
+  };
 
-      if (!res.ok) continue;
+  // A few batches at a time: fast for a year of data, gentle on ADO rate limits
+  for (let i = 0; i < chunks.length; i += 4) {
+    await Promise.all(chunks.slice(i, i + 4).map(fetchChunk));
+  }
+  return result;
+}
 
-      const data = await res.json() as { value?: any[] };
-      for (const item of data.value ?? []) {
-        const fields = item.fields ?? {};
-        result.set(item.id, {
-          id: item.id,
-          title: fields['System.Title'] ?? '',
-          state: fields['System.State'] ?? '',
-          workItemType: fields['System.WorkItemType'] ?? '',
-        });
+export interface AdoWorkItemTypeInfo {
+  name: string;
+  color: string | null;
+  states: Array<{ name: string; category: string | null; color: string | null }>;
+}
+
+/** Enabled work item types of a project with their states, straight from its process. */
+export async function listWorkItemTypes(
+  organization: string,
+  project: string,
+  authHeader: string,
+): Promise<AdoWorkItemTypeInfo[]> {
+  const url = `https://dev.azure.com/${encodeURIComponent(organization)}/${encodeURIComponent(project)}/_apis/wit/workitemtypes?api-version=7.1`;
+  const res = await fetch(url, {
+    headers: { Authorization: authHeader, Accept: 'application/json' },
+    redirect: 'error',
+  });
+  if (!res.ok) throw new Error(`ADO work item types error ${res.status}`);
+  const data = await res.json() as { value?: any[] };
+  return (data.value ?? [])
+    .filter((t: any) => t && t.name && !t.isDisabled)
+    .map((t: any) => ({
+      name: String(t.name),
+      color: t.color ? `#${String(t.color).replace(/^#/, '').slice(-6)}` : null,
+      states: Array.isArray(t.states)
+        ? t.states.map((s: any) => ({
+            name: String(s.name),
+            category: s.category ? String(s.category) : null,
+            color: s.color ? `#${String(s.color).replace(/^#/, '').slice(-6)}` : null,
+          }))
+        : [],
+    }));
+}
+
+export interface AdoTeamScope {
+  /** Reference name of the team field, normally System.AreaPath. */
+  field: string;
+  values: Array<{ value: string; includeChildren: boolean }>;
+}
+
+/** The area paths (team field values) a team's board shows. */
+export async function getTeamFieldValues(
+  organization: string,
+  project: string,
+  team: string,
+  authHeader: string,
+): Promise<AdoTeamScope> {
+  const url = `https://dev.azure.com/${encodeURIComponent(organization)}/${encodeURIComponent(project)}/${encodeURIComponent(team)}/_apis/work/teamsettings/teamfieldvalues?api-version=7.1`;
+  const res = await fetch(url, {
+    headers: { Authorization: authHeader, Accept: 'application/json' },
+    redirect: 'error',
+  });
+  if (res.status === 401 || res.status === 403) {
+    throw new Error(`Azure DevOps returned ${res.status} for the team's areas; check the project's PAT (vso.work scope).`);
+  }
+  if (!res.ok) throw new Error(`ADO team field values error ${res.status}`);
+  const data = await res.json() as { field?: { referenceName?: string }; values?: Array<{ value?: string; includeChildren?: boolean }> };
+  return {
+    field: data.field?.referenceName || 'System.AreaPath',
+    values: (data.values ?? [])
+      .filter(v => typeof v.value === 'string' && v.value)
+      .map(v => ({ value: v.value as string, includeChildren: !!v.includeChildren })),
+  };
+}
+
+/** A WIQL string literal: single quotes doubled. */
+export function wiqlString(value: string): string {
+  return `'${value.replace(/'/g, "''")}'`;
+}
+
+/**
+ * Runs a flat WIQL query and returns the matching ids, at most `top` of them
+ * (ADO refuses queries over 20000 results, so the cap keeps big ranges working).
+ */
+export async function queryWorkItemIds(
+  organization: string,
+  project: string,
+  query: string,
+  authHeader: string,
+  top = 20000,
+): Promise<number[]> {
+  const url = `https://dev.azure.com/${encodeURIComponent(organization)}/${encodeURIComponent(project)}/_apis/wit/wiql?$top=${top}&api-version=7.1`;
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: { Authorization: authHeader, 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: JSON.stringify({ query }),
+    redirect: 'error',
+  });
+  if (res.status === 401 || res.status === 403) {
+    throw new Error(`Azure DevOps returned ${res.status} for the work item query; check the project's PAT (vso.work scope).`);
+  }
+  if (!res.ok) {
+    const body = await res.json().catch(() => null) as { message?: string } | null;
+    throw new Error(`ADO query error ${res.status}${body?.message ? `: ${body.message}` : ''}`);
+  }
+  const data = await res.json() as { workItems?: Array<{ id?: number }> };
+  return (data.workItems ?? []).map(w => w.id).filter((id): id is number => typeof id === 'number');
+}
+
+export interface AdoTeamIdentity {
+  projectId: string | null;
+  teamId: string | null;
+}
+
+const GUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
+
+/**
+ * Proves that the credentials can read this team's settings and returns the
+ * project and team GUIDs, which name the same team under any URL alias of its
+ * organization (e.g. {org}.visualstudio.com and dev.azure.com/{org}).
+ *
+ * Resolves to null when ADO refuses the credentials or the team does not
+ * exist; GUIDs it cannot find in the response stay null.
+ */
+export async function resolveTeamIdentity(
+  organization: string,
+  project: string,
+  team: string,
+  authHeader: string,
+): Promise<AdoTeamIdentity | null> {
+  const base = `https://dev.azure.com/${encodeURIComponent(organization)}/${encodeURIComponent(project)}/${encodeURIComponent(team)}`;
+  const get = async (url: string) => {
+    const res = await fetch(url, {
+      headers: { Authorization: authHeader, Accept: 'application/json' },
+      redirect: 'error',
+    });
+    if (!res.ok || !(res.headers.get('content-type') ?? '').includes('application/json')) return null;
+    return res.json() as Promise<any>;
+  };
+
+  // Team settings: readable with vso.work; its links carry both GUIDs.
+  const settings = await get(`${base}/_apis/work/teamsettings?api-version=7.1`);
+  if (!settings) return null;
+
+  const identity: AdoTeamIdentity = { projectId: null, teamId: null };
+  const teamHref: string = settings?._links?.team?.href ?? '';
+  const projectHref: string = settings?._links?.project?.href ?? '';
+  const teamMatch = teamHref.match(new RegExp(`projects/(${GUID})/teams/(${GUID})`, 'i'));
+  if (teamMatch) {
+    identity.projectId = teamMatch[1].toLowerCase();
+    identity.teamId = teamMatch[2].toLowerCase();
+  } else {
+    const projectMatch = projectHref.match(new RegExp(`projects/(${GUID})`, 'i'));
+    if (projectMatch) identity.projectId = projectMatch[1].toLowerCase();
+  }
+
+  // Iteration URLs are /{org}/{projectGuid}/{teamGuid}/_apis/work/teamsettings/iterations/...
+  if (!identity.teamId) {
+    const iterations = await get(`${base}/_apis/work/teamsettings/iterations?api-version=7.1`).catch(() => null);
+    for (const it of iterations?.value ?? []) {
+      const m = String(it?.url ?? '').match(new RegExp(`/(${GUID})/(${GUID})/_apis/work/teamsettings`, 'i'));
+      if (m) {
+        identity.projectId = m[1].toLowerCase();
+        identity.teamId = m[2].toLowerCase();
+        break;
       }
-    } catch (err) {
-      log.error('Failed to batch fetch work item titles', { err });
     }
   }
 
-  return result;
+  return identity;
 }
 
 /**
@@ -598,7 +790,8 @@ export async function getWorkItemComments(
 }
 
 /**
- * Updates the Story Points field of a single ADO work item.
+ * Updates the Story Points field of a single ADO work item and returns its
+ * type and title.
  */
 export async function updateWorkItemStoryPoints(
   organization: string,
@@ -606,7 +799,7 @@ export async function updateWorkItemStoryPoints(
   workItemId: number,
   storyPoints: number,
   authHeader: string,
-): Promise<void> {
+): Promise<{ workItemType: string | null; title: string | null }> {
   const url =
     `https://dev.azure.com/${encodeURIComponent(organization)}` +
     `/${encodeURIComponent(project)}` +
@@ -633,6 +826,13 @@ export async function updateWorkItemStoryPoints(
     const text = (await res.text()).slice(0, 200);
     throw new Error(`ADO update work item error ${res.status}: ${text}`);
   }
+
+  // The PATCH answers with the updated work item; keep its type and title for metrics.
+  const body = await res.json().catch(() => null) as { fields?: Record<string, unknown> } | null;
+  return {
+    workItemType: (body?.fields?.['System.WorkItemType'] as string | undefined) ?? null,
+    title: (body?.fields?.['System.Title'] as string | undefined) ?? null,
+  };
 }
 
 /**
@@ -665,791 +865,6 @@ export async function addWorkItemComment(
     const errText = (await res.text()).slice(0, 200);
     throw new Error(`ADO add comment error ${res.status}: ${errText}`);
   }
-}
-
-// ─── Sprint Metrics ───────────────────────────────────────────────────────────
-
-export interface SprintMetrics {
-  sprintId: string;
-  sprintName: string;
-  startDate: string;
-  endDate: string;
-  health: {
-    score: number; // 0-100
-    completionRate: number; // 0-100, SP-based (Done & Released SP / Total planned SP)
-    velocity: number;
-    scopeChange: number; // percentage points: remaining work% - remaining time% (negative = ahead of schedule)
-    riskLevel: 'low' | 'medium' | 'high';
-    bugCount: number;
-    breakdown: {
-      completion: { points: number; max: number };
-      scopeStability: { points: number; max: number; status: 'ahead' | 'onTrack' | 'behind' };
-      velocityQuality: { points: number; max: number; avgStoryPoints: number };
-      teamBalance: { points: number; max: number; minAssigneeSP: number; maxAssigneeSP: number; assigneeCount: number };
-      priorityFocus: { points: number; max: number; criticalPercentage: number };
-      timePressurePenalty: number;
-    };
-  };
-  workItems: {
-    total: number;
-    completed: number;
-    inProgress: number;
-    notStarted: number;
-    removed: number;
-    byType: Record<string, number>;
-    byState: Record<string, number>;
-    byStateSP: Record<string, number>;
-    byTypePercentage: Record<string, number>;
-  };
-  velocity: {
-    planned: number;
-    completed: number;
-    carried: number;
-  };
-  flow: {
-    avgCycleTime: number; // days
-    avgLeadTime: number; // days
-    avgBlockedTime: number; // days
-    wipCount: number;
-    flowEfficiency: number; // 0-100
-  };
-  bugs: {
-    total: number;
-    active: number;
-    resolved: number;
-    closed: number;
-  };
-  stateMetrics: {
-    avgTimeInState: Record<string, number>;
-    stateTransitions: Record<string, number>;
-    avgTransitionTimes: Record<string, number>;
-  };
-}
-
-export interface SprintTrend {
-  sprintId: string;
-  sprintName: string;
-  velocity: number;
-  completionRate: number;
-  scopeChange: number;
-  bugCount: number;
-  carryOver: number;
-  startDate: string;
-}
-
-/**
- * Calculate comprehensive metrics for a sprint
- */
-export async function calculateSprintMetrics(
-  organization: string,
-  project: string,
-  team: string,
-  iterationId: string,
-  authHeader: string,
-): Promise<SprintMetrics> {
-  // Fetch sprint info
-  const sprintsUrl = `https://dev.azure.com/${encodeURIComponent(organization)}/${encodeURIComponent(project)}/${encodeURIComponent(team)}/_apis/work/teamsettings/iterations/${encodeURIComponent(iterationId)}?api-version=7.1`;
-  const sprintRes = await fetch(sprintsUrl, {
-    headers: { Authorization: authHeader, Accept: 'application/json' },
-    redirect: 'error',
-  });
-
-  if (!sprintRes.ok) {
-    throw new Error(`Failed to fetch sprint info: ${sprintRes.status}`);
-  }
-
-  const sprintData = await sprintRes.json() as any;
-  const sprintName = sprintData.name ?? 'Unknown Sprint';
-  const startDate = sprintData.attributes?.startDate ?? '';
-  const endDate = sprintData.attributes?.finishDate ?? '';
-
-  // Fetch work items for this sprint with revision history
-  const workItems = await getWorkItemsWithHistory(
-    organization,
-    project,
-    team,
-    iterationId,
-    authHeader,
-  );
-
-  // Calculate metrics
-  const total = workItems.length;
-  const completed = workItems.filter(w => isCompletedState(w.state)).length;
-  const inProgress = workItems.filter(w => isInProgressState(w.state)).length;
-  const notStarted = workItems.filter(w => isNotStartedState(w.state)).length;
-  const removed = workItems.filter(w => isRemovedState(w.state)).length;
-
-  const byType: Record<string, number> = {};
-  const byState: Record<string, number> = {};
-  const byStateSP: Record<string, number> = {};
-  
-  let totalPlannedPoints = 0;
-  let totalCompletedPoints = 0;
-  let totalCarriedPoints = 0;
-  let bugCount = 0;
-  let activeBugs = 0;
-  let resolvedBugs = 0;
-  let closedBugs = 0;
-
-  let totalCycleTime = 0;
-  let totalLeadTime = 0;
-  let totalBlockedTime = 0;
-  let itemsWithCycleTime = 0;
-  let itemsWithLeadTime = 0;
-  let itemsWithBlockedTime = 0;
-
-  const assigneeSP = new Map<string, number>();
-  let criticalCount = 0; // items with Priority 1 (Highest) or 2 (High)
-
-  workItems.forEach(wi => {
-    // Count by type
-    byType[wi.workItemType] = (byType[wi.workItemType] || 0) + 1;
-    byState[wi.state] = (byState[wi.state] || 0) + 1;
-    byStateSP[wi.state] = (byStateSP[wi.state] || 0) + (wi.storyPoints || 0);
-
-    // Story points - only count non-removed items
-    const points = wi.storyPoints || 0;
-    if (!isRemovedState(wi.state)) {
-      totalPlannedPoints += points;
-    }
-    
-    if (isCompletedState(wi.state)) {
-      totalCompletedPoints += points;
-    } else if (!isRemovedState(wi.state)) {
-      // Not completed and not removed = carried over
-      totalCarriedPoints += points;
-    }
-
-    // Bugs
-    if (wi.workItemType === 'Bug') {
-      bugCount++;
-      if (wi.state === 'Active' || wi.state === 'New') activeBugs++;
-      else if (wi.state === 'Resolved') resolvedBugs++;
-      else if (wi.state === 'Closed') closedBugs++;
-    }
-
-    // Workload distribution & priority focus (skip removed items — not part of live scope)
-    if (!isRemovedState(wi.state)) {
-      if (wi.assignedTo) {
-        assigneeSP.set(wi.assignedTo, (assigneeSP.get(wi.assignedTo) || 0) + points);
-      }
-      if (wi.priority === 1 || wi.priority === 2) {
-        criticalCount++;
-      }
-    }
-
-    // Flow metrics from history (if available)
-    if (wi.history) {
-      if (wi.history.cycleTime !== null && wi.history.cycleTime !== undefined) {
-        totalCycleTime += wi.history.cycleTime;
-        itemsWithCycleTime++;
-      }
-      if (wi.history.leadTime !== null && wi.history.leadTime !== undefined) {
-        totalLeadTime += wi.history.leadTime;
-        itemsWithLeadTime++;
-      }
-      if (wi.history.blockedTime !== null && wi.history.blockedTime !== undefined) {
-        totalBlockedTime += wi.history.blockedTime;
-        itemsWithBlockedTime++;
-      }
-    }
-  });
-
-  const avgCycleTime = itemsWithCycleTime > 0 ? totalCycleTime / itemsWithCycleTime : 0;
-  const avgLeadTime = itemsWithLeadTime > 0 ? totalLeadTime / itemsWithLeadTime : 0;
-  const avgBlockedTime = itemsWithBlockedTime > 0 ? totalBlockedTime / itemsWithBlockedTime : 0;
-  
-  // Flow efficiency = (value-adding time / total lead time) * 100
-  // Value-adding time ≈ cycle time - blocked time
-  const valueAddingTime = Math.max(0, avgCycleTime - avgBlockedTime);
-  const flowEfficiency = avgLeadTime > 0 ? (valueAddingTime / avgLeadTime) * 100 : 
-    (avgCycleTime > 0 ? 100 : 0); // If no lead time but has cycle time, assume 100% efficiency
-
-  const velocity = totalCompletedPoints;
-
-  // ── Dynamic Health Score (0-100) ──────────────────────────────────────────
-  // A weighted breakdown of 5 factors, modeled after real-world sprint health
-  // scoring: completion dominates, but scope drift, estimation quality, team
-  // load balance and priority discipline all pull the score down when off.
-
-  // 1) Completion Rate (50 pts): Done & Released SP / Total planned SP
-  const completionRateSP = totalPlannedPoints > 0 ? totalCompletedPoints / totalPlannedPoints : 0;
-  const completionPoints = Math.round(Math.min(1, completionRateSP) * 50 * 10) / 10;
-
-  // 2) Scope Stability (15 pts): % work remaining vs % time remaining
-  const sprintStart = startDate ? new Date(startDate) : null;
-  const sprintEnd = endDate ? new Date(endDate) : null;
-  const hasValidDates = !!(sprintStart && sprintEnd && sprintEnd.getTime() > sprintStart.getTime());
-  const now = new Date();
-  let elapsedPct = 0;
-  let timeRemainingPct = 0;
-  if (hasValidDates && sprintStart && sprintEnd) {
-    const totalDuration = sprintEnd.getTime() - sprintStart.getTime();
-    const elapsed = Math.min(Math.max(now.getTime() - sprintStart.getTime(), 0), totalDuration);
-    elapsedPct = elapsed / totalDuration;
-    timeRemainingPct = 1 - elapsedPct;
-  }
-  const workRemainingPct = totalPlannedPoints > 0 ? Math.max(0, 1 - completionRateSP) : 0;
-  const scopeGap = workRemainingPct - timeRemainingPct; // > 0 => behind schedule
-  const scopeStabilityPoints = hasValidDates
-    ? Math.round(Math.max(0, Math.min(15, 15 - Math.max(0, scopeGap) * 30)) * 10) / 10
-    : 15; // no reliable sprint dates → don't penalize
-  const scopeStatus: 'ahead' | 'onTrack' | 'behind' = scopeGap <= -0.05 ? 'ahead' : scopeGap <= 0.05 ? 'onTrack' : 'behind';
-
-  // 3) Velocity Quality (15 pts): average SP per issue, ideal range 3-8
-  const scoredItems = workItems.filter(wi => !isRemovedState(wi.state) && (wi.storyPoints || 0) > 0);
-  const avgStoryPoints = scoredItems.length > 0
-    ? scoredItems.reduce((s, wi) => s + (wi.storyPoints || 0), 0) / scoredItems.length
-    : 0;
-  let velocityQualityPoints: number;
-  if (scoredItems.length === 0) {
-    velocityQualityPoints = 15;
-  } else if (avgStoryPoints >= 3 && avgStoryPoints <= 8) {
-    velocityQualityPoints = 15;
-  } else if (avgStoryPoints < 3) {
-    velocityQualityPoints = Math.round((avgStoryPoints / 3) * 15 * 10) / 10;
-  } else {
-    velocityQualityPoints = Math.max(0, Math.round((15 - (avgStoryPoints - 8) * 2) * 10) / 10);
-  }
-
-  // 4) Team Balance (10 pts): gap between the least and most loaded assignee (SP)
-  const assigneeSPValues = Array.from(assigneeSP.values()).filter(v => v > 0);
-  let teamBalancePoints = 10;
-  let minAssigneeSP = 0;
-  let maxAssigneeSP = 0;
-  if (assigneeSPValues.length >= 2) {
-    minAssigneeSP = Math.min(...assigneeSPValues);
-    maxAssigneeSP = Math.max(...assigneeSPValues);
-    const gapRatio = maxAssigneeSP > 0 ? (maxAssigneeSP - minAssigneeSP) / maxAssigneeSP : 0;
-    teamBalancePoints = Math.round(Math.max(0, 10 - gapRatio * 10) * 10) / 10;
-  } else if (assigneeSPValues.length === 1) {
-    minAssigneeSP = maxAssigneeSP = assigneeSPValues[0];
-  }
-
-  // 5) Priority Focus (10 pts): penalize when >30% of scope is Highest/High priority
-  const nonRemovedTotal = total - removed;
-  const criticalPercentage = nonRemovedTotal > 0 ? (criticalCount / nonRemovedTotal) * 100 : 0;
-  const priorityFocusPoints = criticalPercentage <= 30
-    ? 10
-    : Math.max(0, Math.round((10 - (criticalPercentage - 30) * 0.4) * 10) / 10);
-
-  // Time Pressure Penalty: sprint is >60% elapsed but completion is lagging behind (max -25)
-  let timePressurePenalty = 0;
-  if (hasValidDates && sprintEnd && elapsedPct > 0.6 && completionRateSP < elapsedPct) {
-    const daysRemaining = Math.max(0, (sprintEnd.getTime() - now.getTime()) / (1000 * 60 * 60 * 24));
-    const multiplier = daysRemaining <= 1 ? 1.5 : daysRemaining <= 2 ? 1.25 : 1;
-    const gap = elapsedPct - completionRateSP;
-    timePressurePenalty = Math.min(25, Math.round(gap * 40 * multiplier * 10) / 10);
-  }
-
-  const rawHealthScore =
-    completionPoints + scopeStabilityPoints + velocityQualityPoints +
-    teamBalancePoints + priorityFocusPoints - timePressurePenalty;
-  const healthScore = Math.max(0, Math.min(100, Math.round(rawHealthScore)));
-
-  // scopeChange: % point gap between remaining work and remaining time (negative = ahead of schedule)
-  const scopeChange = hasValidDates ? Math.round(scopeGap * 1000) / 10 : 0;
-
-  // Determine risk level
-  let riskLevel: 'low' | 'medium' | 'high' = 'low';
-  if (healthScore < 50 || completionRateSP * 100 < 60) riskLevel = 'high';
-  else if (healthScore < 70 || completionRateSP * 100 < 75) riskLevel = 'medium';
-
-  // Calculate state duration metrics
-  const workItemIds = workItems.map(wi => wi.id);
-  const stateMetricsResult = await calculateStateDurations(
-    organization,
-    project,
-    workItemIds,
-    authHeader,
-  );
-
-  // Use revision-based cycle/lead times when available (more accurate)
-  const finalCycleTime = stateMetricsResult.revisedCycleTime > 0 ? stateMetricsResult.revisedCycleTime : avgCycleTime;
-  const finalLeadTime = stateMetricsResult.revisedLeadTime > 0 ? stateMetricsResult.revisedLeadTime : avgLeadTime;
-
-  // Calculate percentage distribution by type
-  const byTypePercentage: Record<string, number> = {};
-  if (total > 0) {
-    for (const type in byType) {
-      byTypePercentage[type] = Math.round((byType[type] / total) * 1000) / 10; // Round to 1 decimal
-    }
-  }
-
-  return {
-    sprintId: iterationId,
-    sprintName,
-    startDate,
-    endDate,
-    health: {
-      score: healthScore,
-      completionRate: Math.round(completionRateSP * 1000) / 10,
-      velocity,
-      scopeChange,
-      riskLevel,
-      bugCount,
-      breakdown: {
-        completion: { points: completionPoints, max: 50 },
-        scopeStability: { points: scopeStabilityPoints, max: 15, status: scopeStatus },
-        velocityQuality: { points: velocityQualityPoints, max: 15, avgStoryPoints: Math.round(avgStoryPoints * 10) / 10 },
-        teamBalance: { points: teamBalancePoints, max: 10, minAssigneeSP, maxAssigneeSP, assigneeCount: assigneeSPValues.length },
-        priorityFocus: { points: priorityFocusPoints, max: 10, criticalPercentage: Math.round(criticalPercentage * 10) / 10 },
-        timePressurePenalty,
-      },
-    },
-    workItems: {
-      total,
-      completed,
-      inProgress,
-      notStarted,
-      removed,
-      byType,
-      byState,
-      byStateSP,
-      byTypePercentage,
-    },
-    velocity: {
-      planned: totalPlannedPoints,
-      completed: totalCompletedPoints,
-      carried: totalCarriedPoints,
-    },
-    flow: {
-      avgCycleTime: Math.round(finalCycleTime * 10) / 10,
-      avgLeadTime: Math.round(finalLeadTime * 10) / 10,
-      avgBlockedTime: Math.round(avgBlockedTime * 10) / 10,
-      wipCount: inProgress,
-      flowEfficiency: Math.round(flowEfficiency * 10) / 10,
-    },
-    bugs: {
-      total: bugCount,
-      active: activeBugs,
-      resolved: resolvedBugs,
-      closed: closedBugs,
-    },
-    stateMetrics: {
-      avgTimeInState: stateMetricsResult.avgTimeInState,
-      stateTransitions: stateMetricsResult.stateTransitions,
-      avgTransitionTimes: stateMetricsResult.avgTransitionTimes,
-    },
-  };
-}
-
-/**
- * Get work items with revision history for flow metrics
- */
-async function getWorkItemsWithHistory(
-  organization: string,
-  project: string,
-  team: string,
-  iterationId: string,
-  authHeader: string,
-): Promise<any[]> {
-  // First get work item IDs
-  const iterUrl = `https://dev.azure.com/${encodeURIComponent(organization)}/${encodeURIComponent(project)}/${encodeURIComponent(team)}/_apis/work/teamsettings/iterations/${encodeURIComponent(iterationId)}/workitems?api-version=7.1`;
-  
-  const iterRes = await fetch(iterUrl, {
-    headers: { Authorization: authHeader, Accept: 'application/json' },
-    redirect: 'error',
-  });
-
-  if (!iterRes.ok) {
-    throw new Error(`Failed to fetch work items: ${iterRes.status}`);
-  }
-
-  const iterData = await iterRes.json() as any;
-  const ids = (iterData.workItemRelations ?? [])
-    .map((r: any) => r.target?.id)
-    .filter((id: any): id is number => id !== undefined);
-
-  if (ids.length === 0) return [];
-
-  // Azure DevOps has a limit of 200 items per batch request - split into chunks
-  const BATCH_SIZE = 200;
-  const chunks: number[][] = [];
-  for (let i = 0; i < ids.length; i += BATCH_SIZE) {
-    chunks.push(ids.slice(i, i + BATCH_SIZE));
-  }
-
-  const batchUrl = `https://dev.azure.com/${encodeURIComponent(organization)}/${encodeURIComponent(project)}/_apis/wit/workitemsbatch?api-version=7.1`;
-  const allItems: any[] = [];
-
-  // Fetch each chunk
-  for (const chunk of chunks) {
-    try {
-      const batchRes = await fetch(batchUrl, {
-        method: 'POST',
-        headers: {
-          Authorization: authHeader,
-          'Content-Type': 'application/json',
-          Accept: 'application/json',
-        },
-        body: JSON.stringify({
-          ids: chunk,
-          fields: [
-            'System.Id',
-            'System.Title',
-            'System.State',
-            'System.WorkItemType',
-            'Microsoft.VSTS.Scheduling.StoryPoints',
-            'System.AssignedTo',
-            'System.CreatedDate',
-            'Microsoft.VSTS.Common.StateChangeDate',
-            'Microsoft.VSTS.Common.ActivatedDate',
-            'Microsoft.VSTS.Common.ResolvedDate',
-            'Microsoft.VSTS.Common.ClosedDate',
-            'Microsoft.VSTS.Common.Priority',
-          ],
-        }),
-      });
-
-      if (!batchRes.ok) {
-        const text = (await batchRes.text()).slice(0, 200);
-        log.error('Failed to batch fetch work items chunk', { status: batchRes.status, body: text });
-        continue; // Skip this chunk but continue with others
-      }
-
-      const batchData = await batchRes.json() as any;
-      allItems.push(...(batchData.value ?? []));
-    } catch (err) {
-      log.error('Batch fetch work items chunk failed', { err });
-      // Continue with next chunk
-    }
-  }
-
-  const items = allItems;
-
-  return items.map((item: any) => {
-    const fields = item.fields ?? {};
-    const createdDate = fields['System.CreatedDate'];
-    const closedDate = fields['Microsoft.VSTS.Common.ClosedDate'] || fields['Microsoft.VSTS.Common.ResolvedDate'];
-    const activatedDate = fields['Microsoft.VSTS.Common.ActivatedDate'];
-    const state = fields['System.State'] ?? '';
-
-    let cycleTime: number | null = null;
-    let leadTime: number | null = null;
-    // Only calculate lead time for completed items
-    if (createdDate && closedDate) {
-      leadTime = daysBetween(createdDate, closedDate);
-    }
-    // Only calculate cycle time for items that were activated and completed
-    if (activatedDate && closedDate) {
-      cycleTime = daysBetween(activatedDate, closedDate);
-    }
-    return {
-      id: item.id,
-      title: fields['System.Title'] ?? '',
-      state,
-      workItemType: fields['System.WorkItemType'] ?? '',
-      storyPoints: fields['Microsoft.VSTS.Scheduling.StoryPoints'] ?? null,
-      assignedTo: fields['System.AssignedTo']?.displayName ?? null,
-      priority: fields['Microsoft.VSTS.Common.Priority'] ?? null,
-      history: {
-        cycleTime,
-        leadTime,
-        blockedTime: 0, // Would require parsing state history
-      },
-    };
-  });
-}
-
-/**
- * Get state duration metrics by fetching work item revisions.
- * Calculates:
- * - Average time in each state
- * - State transition counts
- * - Average transition times between specific state pairs (e.g., Development → Development Done)
- * - Revised cycle time (first active state → first done state) from revisions
- * - Revised lead time (created → first done state) from revisions
- */
-async function calculateStateDurations(
-  organization: string,
-  project: string,
-  workItemIds: number[],
-  authHeader: string,
-): Promise<{
-  avgTimeInState: Record<string, number>;
-  stateTransitions: Record<string, number>;
-  avgTransitionTimes: Record<string, number>;
-  revisedCycleTime: number;
-  revisedLeadTime: number;
-}> {
-  // Target state pairs for transition time measurement
-  const targetTransitions: [string, string][] = [
-    ['Development', 'Development Done'],
-    ['Development Done', 'Test'],
-    ['Test', 'in UAT'],
-  ];
-
-  const transitionTimesMap: Record<string, number[]> = {};
-  for (const [from, to] of targetTransitions) {
-    transitionTimesMap[`${from}->${to}`] = [];
-  }
-
-  const stateDurationsMap: Record<string, number[]> = {};
-  const stateTransitions: Record<string, number> = {};
-  const cycleTimesArr: number[] = [];
-  const leadTimesArr: number[] = [];
-
-  const ACTIVE_STATES = ['Active', 'Development', 'In Progress', 'Committed'];
-  const DONE_STATES = ['Done', 'Closed', 'Resolved', 'Completed'];
-
-  // Limit to first 50 items to avoid too many API calls
-  const idsToProcess = workItemIds.slice(0, 50);
-
-  for (const id of idsToProcess) {
-    try {
-      const revisionsUrl = `https://dev.azure.com/${encodeURIComponent(organization)}/${encodeURIComponent(project)}/_apis/wit/workitems/${id}/revisions?api-version=7.1`;
-      const res = await fetch(revisionsUrl, {
-        headers: { Authorization: authHeader, Accept: 'application/json' },
-      });
-
-      if (!res.ok) continue;
-
-      const data = await res.json() as any;
-      const revisions: any[] = data.value ?? [];
-      if (revisions.length === 0) continue;
-
-      // Extract state change events (deduplicate consecutive same-state revisions)
-      const stateEvents: Array<{ state: string; date: Date }> = [];
-      let createdDate: Date | null = null;
-
-      for (let i = 0; i < revisions.length; i++) {
-        const rev = revisions[i];
-        const state = rev.fields?.['System.State'];
-        const changedDate = rev.fields?.['System.ChangedDate'] || rev.fields?.['System.CreatedDate'];
-
-        if (i === 0 && rev.fields?.['System.CreatedDate']) {
-          createdDate = new Date(rev.fields['System.CreatedDate']);
-        }
-
-        if (state && changedDate) {
-          const date = new Date(changedDate);
-          // Only add if this is a new state (different from the last one)
-          if (stateEvents.length === 0 || stateEvents[stateEvents.length - 1].state !== state) {
-            stateEvents.push({ state, date });
-          }
-        }
-      }
-
-      // Count state transitions
-      for (const event of stateEvents) {
-        stateTransitions[event.state] = (stateTransitions[event.state] || 0) + 1;
-      }
-
-      // Calculate time spent in each state
-      for (let i = 0; i < stateEvents.length; i++) {
-        const current = stateEvents[i];
-        const next = stateEvents[i + 1];
-        if (next) {
-          const durationDays = (next.date.getTime() - current.date.getTime()) / (1000 * 60 * 60 * 24);
-          if (!stateDurationsMap[current.state]) stateDurationsMap[current.state] = [];
-          stateDurationsMap[current.state].push(durationDays);
-        }
-      }
-
-      // For specific transitions, find the FIRST time the item entered each target state
-      const firstStateDate: Record<string, Date> = {};
-      for (const event of stateEvents) {
-        if (!firstStateDate[event.state]) {
-          firstStateDate[event.state] = event.date;
-        }
-      }
-
-      // Measure targeted transition times
-      for (const [from, to] of targetTransitions) {
-        const fromDate = firstStateDate[from];
-        const toDate = firstStateDate[to];
-        // Only include if both dates exist and toDate is after fromDate
-        if (fromDate && toDate && toDate.getTime() > fromDate.getTime()) {
-          const days = (toDate.getTime() - fromDate.getTime()) / (1000 * 60 * 60 * 24);
-          transitionTimesMap[`${from}->${to}`].push(days);
-        }
-      }
-
-      // Cycle time: first active state → first done state
-      let firstActiveDate: Date | null = null;
-      for (const activeState of ACTIVE_STATES) {
-        const d = firstStateDate[activeState];
-        if (d && (!firstActiveDate || d < firstActiveDate)) {
-          firstActiveDate = d;
-        }
-      }
-
-      let firstDoneDate: Date | null = null;
-      for (const doneState of DONE_STATES) {
-        const d = firstStateDate[doneState];
-        if (d && (!firstDoneDate || d < firstDoneDate)) {
-          firstDoneDate = d;
-        }
-      }
-
-      if (firstActiveDate && firstDoneDate && firstDoneDate.getTime() > firstActiveDate.getTime()) {
-        cycleTimesArr.push((firstDoneDate.getTime() - firstActiveDate.getTime()) / (1000 * 60 * 60 * 24));
-      }
-
-      // Lead time: created → first done state
-      if (createdDate && firstDoneDate && firstDoneDate.getTime() > createdDate.getTime()) {
-        leadTimesArr.push((firstDoneDate.getTime() - createdDate.getTime()) / (1000 * 60 * 60 * 24));
-      }
-    } catch (err) {
-      log.error('Failed to fetch revisions for work item', { err, workItemId: id });
-    }
-  }
-
-  // Calculate averages for time in state
-  const avgTimeInState: Record<string, number> = {};
-  for (const [state, durations] of Object.entries(stateDurationsMap)) {
-    if (durations.length > 0) {
-      avgTimeInState[state] = Math.round((durations.reduce((s, d) => s + d, 0) / durations.length) * 10) / 10;
-    }
-  }
-
-  // Calculate averages for targeted transitions
-  const avgTransitionTimes: Record<string, number> = {};
-  for (const [key, times] of Object.entries(transitionTimesMap)) {
-    if (times.length > 0) {
-      avgTransitionTimes[key] = Math.round((times.reduce((s, d) => s + d, 0) / times.length) * 10) / 10;
-    }
-  }
-
-  const revisedCycleTime = cycleTimesArr.length > 0
-    ? Math.round((cycleTimesArr.reduce((s, d) => s + d, 0) / cycleTimesArr.length) * 10) / 10
-    : 0;
-
-  const revisedLeadTime = leadTimesArr.length > 0
-    ? Math.round((leadTimesArr.reduce((s, d) => s + d, 0) / leadTimesArr.length) * 10) / 10
-    : 0;
-
-  return { avgTimeInState, stateTransitions, avgTransitionTimes, revisedCycleTime, revisedLeadTime };
-}
-
-/**
- * Calculate trend data for multiple sprints
- */
-export async function calculateSprintTrends(
-  organization: string,
-  project: string,
-  team: string,
-  sprintIds: string[],
-  authHeader: string,
-): Promise<SprintTrend[]> {
-  const trends: SprintTrend[] = [];
-
-  for (const sprintId of sprintIds) {
-    try {
-      const metrics = await calculateSprintMetrics(organization, project, team, sprintId, authHeader);
-      trends.push({
-        sprintId: metrics.sprintId,
-        sprintName: metrics.sprintName,
-        velocity: metrics.velocity.completed,
-        completionRate: metrics.health.completionRate,
-        scopeChange: metrics.health.scopeChange,
-        bugCount: metrics.health.bugCount,
-        carryOver: metrics.velocity.carried,
-        startDate: metrics.startDate,
-      });
-    } catch (err) {
-      log.error('Failed to calculate metrics for sprint', { err, sprintId });
-    }
-  }
-
-  return trends.sort((a, b) => new Date(a.startDate).getTime() - new Date(b.startDate).getTime());
-}
-
-// Helper functions for state classification
-function isCompletedState(state: string): boolean {
-  // Includes standard ADO states AND common custom workflow states
-  // (Development Done, Test, in UAT, UAT are treated as "done" for velocity purposes)
-  const completed = [
-    'Done', 'Closed', 'Resolved', 'Completed',
-    'Development Done', 'Test', 'in UAT', 'UAT',
-    'Deployed', 'Released', 'Accepted',
-  ];
-  return completed.some(s => s.toLowerCase() === state.toLowerCase());
-}
-
-function isInProgressState(state: string): boolean {
-  const inProgress = [
-    'Active', 'In Progress', 'Committed', 'Doing',
-    'Development', 'In Development', 'Code Review', 'Testing',
-  ];
-  return inProgress.some(s => s.toLowerCase() === state.toLowerCase());
-}
-
-function isNotStartedState(state: string): boolean {
-  const notStarted = ['New', 'To Do', 'Proposed', 'Approved', 'Ready', 'Backlog', 'Open'];
-  return notStarted.some(s => s.toLowerCase() === state.toLowerCase());
-}
-
-function isRemovedState(state: string): boolean {
-  const removed = ['Removed', 'Cancelled', 'Cut'];
-  return removed.includes(state);
-}
-
-function daysBetween(start: string, end: string): number {
-  const startDate = new Date(start);
-  const endDate = new Date(end);
-  const diff = endDate.getTime() - startDate.getTime();
-  return Math.max(0, diff / (1000 * 60 * 60 * 24));
-}
-
-// ─── Velocity History ─────────────────────────────────────────────────────────
-
-/**
- * Get velocity (completed SP) history for the last N sprints up to and including
- * the given iteration. Fetches data directly from ADO iterations.
- */
-export async function getVelocityHistory(
-  organization: string,
-  project: string,
-  team: string,
-  currentIterationId: string,
-  authHeader: string,
-  count: number = 5,
-): Promise<Array<{ sprintId: string; sprintName: string; velocity: number; plannedSP: number; startDate: string; isCurrent: boolean }>> {
-  // List all iterations
-  const allSprints = await listSprints(organization, project, team, authHeader);
-
-  // Find the current sprint's index
-  const currentIndex = allSprints.findIndex(s => s.id === currentIterationId);
-  if (currentIndex === -1) return [];
-
-  // Get the previous (count-1) sprints + current
-  const start = Math.max(0, currentIndex - (count - 1));
-  const selectedSprints = allSprints.slice(start, currentIndex + 1);
-
-  const results: Array<{ sprintId: string; sprintName: string; velocity: number; plannedSP: number; startDate: string; isCurrent: boolean }> = [];
-
-  for (const sprint of selectedSprints) {
-    try {
-      const items = await getWorkItemListForIteration(organization, project, team, sprint.id, authHeader);
-      let plannedSP = 0;
-      let completedSP = 0;
-
-      for (const item of items) {
-        const sp = item.storyPoints || 0;
-        if (!isRemovedState(item.state)) {
-          plannedSP += sp;
-        }
-        if (isCompletedState(item.state)) {
-          completedSP += sp;
-        }
-      }
-
-      results.push({
-        sprintId: sprint.id,
-        sprintName: sprint.name,
-        velocity: completedSP,
-        plannedSP,
-        startDate: sprint.startDate || '',
-        isCurrent: sprint.id === currentIterationId,
-      });
-    } catch (err) {
-      log.error('Failed to fetch velocity for sprint', { err, sprintName: sprint.name });
-    }
-  }
-
-  return results;
 }
 
 // ─── PAT Validation ───────────────────────────────────────────────────────────

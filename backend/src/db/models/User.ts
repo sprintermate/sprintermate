@@ -6,6 +6,10 @@ class User extends Model {
   declare email: string;
   declare password_hash: string;
   declare display_name: string;
+  /** Microsoft Entra object id (oid claim) of a user who signs in with Microsoft. */
+  declare entra_oid: string | null;
+  /** Set on a password account whose data was moved to another user; it can no longer sign in. */
+  declare merged_into: string | null;
   declare created_at: string;
 }
 
@@ -27,6 +31,14 @@ User.init(
     display_name: {
       type: DataTypes.TEXT,
       allowNull: false,
+    },
+    entra_oid: {
+      type: DataTypes.TEXT,
+      allowNull: true,
+    },
+    merged_into: {
+      type: DataTypes.TEXT,
+      allowNull: true,
     },
     created_at: {
       type: DataTypes.TEXT,

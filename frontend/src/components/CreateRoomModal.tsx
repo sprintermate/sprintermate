@@ -9,6 +9,7 @@ const BACKEND = process.env.NEXT_PUBLIC_BACKEND_URL ?? '';
 interface Project {
   id: string;
   name: string;
+  display_name?: string | null;
   organization: string;
   team: string | null;
   ado_url: string | null;
@@ -372,8 +373,8 @@ export default function CreateRoomModal({ initialProjects, onClose }: Props) {
                         className="mt-0.5 accent-cyan-500 dark:accent-indigo-500"
                       />
                       <div>
-                        <p className="text-gray-900 dark:text-white text-sm font-medium">{p.name}</p>
-                        <p className="text-gray-500 dark:text-slate-500 text-xs">{p.organization}{p.team ? ` · ${p.team}` : ''}</p>
+                        <p className="text-gray-900 dark:text-white text-sm font-medium">{p.display_name || p.name}</p>
+                        <p className="text-gray-500 dark:text-slate-500 text-xs">{p.display_name ? `${p.name} · ` : ''}{p.organization}{p.team ? ` · ${p.team}` : ''}</p>
                       </div>
                     </label>
                   ))}

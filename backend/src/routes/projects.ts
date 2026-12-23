@@ -4,6 +4,10 @@ import requireAuth from '../middleware/requireAuth';
 import { Project, Sprint, ReferenceScore } from '../db/schema';
 import { parseSprintUrl, listSprints, validatePat, patAuthHeader, listRepositories } from '../services/azDevops';
 import { encrypt, decrypt } from '../utils/crypto';
+import { forgetTeamAccess, handOverTeamData, verifyTeamAccess } from '../services/teamGroup';
+import { childLogger } from '../utils/logger';
+
+const log = childLogger('projects');
 
 const router = Router();
 
@@ -14,8 +18,20 @@ router.use(requireAuth);
 function sanitizeProject(row: any) {
   const plain = row.get ? row.get({ plain: true }) : row;
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
-  const { encrypted_pat, ...rest } = plain;
+  const { encrypted_pat, ado_project_id, ado_team_id, ...rest } = plain;
   return { ...rest, hasPat: !!plain.encrypted_pat };
+}
+
+/** A display label: trimmed, at most 80 characters, null when blank. */
+function cleanDisplayName(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim().slice(0, 80);
+  return trimmed || null;
+}
+
+/** Resolve the project's ADO team GUIDs in the background; failures only mean no sharing yet. */
+function resolveTeamInBackground(project: Project): void {
+  verifyTeamAccess(project).catch(err => log.warn('team identity lookup failed', { err, projectId: project.id }));
 }
 
 /** GET /api/projects — list the authenticated user's saved projects */
@@ -63,8 +79,9 @@ router.post('/validate-pat', async (req, res) => {
 
 /** POST /api/projects — save a project for the current user */
 router.post('/', async (req, res) => {
-  const { name, organization, team, adoUrl, pat } = req.body as {
+  const { name, displayName, organization, team, adoUrl, pat } = req.body as {
     name?: string;
+    displayName?: string;
     organization?: string;
     team?: string;
     adoUrl?: string;
@@ -94,6 +111,7 @@ router.post('/', async (req, res) => {
     id,
     user_id: userId,
     name,
+    display_name: cleanDisplayName(displayName),
     organization,
     team: team ?? null,
     ado_url: adoUrl ?? null,
@@ -101,6 +119,7 @@ router.post('/', async (req, res) => {
     created_at: now,
   });
 
+  if (encryptedPat) resolveTeamInBackground(project);
   res.status(201).json(sanitizeProject(project));
 });
 
@@ -114,19 +133,32 @@ router.put('/:id', async (req, res) => {
     return;
   }
 
-  const { name, organization, team, adoUrl } = req.body as {
+  const { name, displayName, organization, team, adoUrl } = req.body as {
     name?: string;
+    displayName?: string | null;
     organization?: string;
     team?: string;
     adoUrl?: string;
   };
 
+  const before = { name: project.name, organization: project.organization, team: project.team };
   if (name !== undefined) project.name = name;
+  if (displayName !== undefined) project.display_name = cleanDisplayName(displayName);
   if (organization !== undefined) project.organization = organization;
   if (team !== undefined) project.team = team ?? null;
   if (adoUrl !== undefined) project.ado_url = adoUrl ?? null;
 
+  // Pointing the project at another ADO team drops the old team's identity
+  const adoTargetChanged =
+    before.name !== project.name || before.organization !== project.organization || (before.team ?? null) !== (project.team ?? null);
+  if (adoTargetChanged) {
+    project.ado_project_id = null;
+    project.ado_team_id = null;
+    forgetTeamAccess(project.id);
+  }
+
   await project.save();
+  if (adoTargetChanged) resolveTeamInBackground(project);
   res.json(sanitizeProject(project));
 });
 
@@ -140,7 +172,17 @@ router.delete('/:id', async (req, res) => {
     return;
   }
 
+  // The team's scores stay with the team: hand them to another member's project first
+  try {
+    await handOverTeamData(project);
+  } catch (err) {
+    log.error('could not hand over team data; project kept', { err, projectId: project.id });
+    res.status(500).json({ error: 'Could not keep the team history; the project was not deleted.' });
+    return;
+  }
+
   await project.destroy();
+  forgetTeamAccess(project.id);
   res.status(204).send();
 });
 
@@ -159,6 +201,7 @@ router.put('/:id/pat', async (req, res) => {
   if (!pat) {
     project.encrypted_pat = null;
     await project.save();
+    forgetTeamAccess(project.id);
     res.json({ message: 'PAT removed' });
     return;
   }
@@ -173,6 +216,8 @@ router.put('/:id/pat', async (req, res) => {
 
   project.encrypted_pat = encryptedPat;
   await project.save();
+  forgetTeamAccess(project.id);
+  resolveTeamInBackground(project);
   res.json({ message: 'PAT updated', hasPat: true });
 });
 

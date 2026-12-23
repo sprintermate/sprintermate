@@ -9,6 +9,7 @@ const BACKEND = process.env.NEXT_PUBLIC_BACKEND_URL ?? 'http://localhost:4000';
 interface Project {
   id: string;
   name: string;
+  display_name?: string | null;
   organization: string;
   hasPat?: boolean;
 }
@@ -446,7 +447,7 @@ export default function AnalysisChat({ projects, onClose }: AnalysisChatProps) {
               >
                 <option value="" className="bg-slate-900">{t('selectProject')}</option>
                 {projects.filter(p => p.hasPat).map(p => (
-                  <option key={p.id} value={p.id} className="bg-slate-900">{p.name}</option>
+                  <option key={p.id} value={p.id} className="bg-slate-900">{p.display_name || p.name}</option>
                 ))}
               </select>
             </div>

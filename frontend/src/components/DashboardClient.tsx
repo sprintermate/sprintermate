@@ -14,11 +14,15 @@ interface UserSession {
   id: string;
   displayName: string;
   email: string;
+  authProvider?: 'microsoft' | 'password';
 }
 
 interface Project {
   id: string;
+  /** Azure DevOps project name (used for every ADO call) */
   name: string;
+  /** Label the user chose for the list, e.g. "dev azure" */
+  display_name: string | null;
   organization: string;
   team: string | null;
   ado_url: string | null;
@@ -63,7 +67,7 @@ interface RetroSessionSummary {
   created_at: string;
 }
 
-export default function DashboardClient({ initialProjects, initialRooms, locale }: Props) {
+export default function DashboardClient({ user, initialProjects, initialRooms, locale }: Props) {
   const t = useTranslations('dashboard');
   const rt = useTranslations('retro');
   const router = useRouter();
@@ -134,9 +138,54 @@ export default function DashboardClient({ initialProjects, initialRooms, locale 
 
   // Projects state
   const [projects, setProjects] = useState<Project[]>(initialProjects);
+
+  // Link an old email/password account into this (Microsoft) account
+  const [linkOpen, setLinkOpen] = useState(false);
+  const [linkEmail, setLinkEmail] = useState('');
+  const [linkPassword, setLinkPassword] = useState('');
+  const [linking, setLinking] = useState(false);
+  const [linkError, setLinkError] = useState<string | null>(null);
+  const [linkResult, setLinkResult] = useState<string | null>(null);
+
+  async function handleLinkLegacy() {
+    setLinking(true);
+    setLinkError(null);
+    try {
+      const res = await fetch(`${BACKEND}/api/auth/link-legacy`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ email: linkEmail.trim(), password: linkPassword }),
+      });
+      const data = await res.json().catch(() => ({})) as { error?: string; projects?: number; rooms?: number; retros?: number };
+      if (!res.ok) {
+        setLinkError(
+          data.error === 'invalid_credentials' ? t('linkLegacyInvalid')
+            : data.error === 'same_account' ? t('linkLegacySame')
+            : t('linkLegacyError'),
+        );
+        return;
+      }
+      setLinkResult(t('linkLegacyDone', { projects: data.projects ?? 0, rooms: data.rooms ?? 0, retros: data.retros ?? 0 }));
+      setLinkOpen(false);
+      setLinkEmail('');
+      setLinkPassword('');
+      // The moved projects and rooms belong to this account now
+      const [p, r] = await Promise.all([
+        fetch(`${BACKEND}/api/projects`, { credentials: 'include' }),
+        fetch(`${BACKEND}/api/rooms`, { credentials: 'include' }),
+      ]);
+      if (p.ok) setProjects(await p.json());
+      if (r.ok) setRooms(await r.json());
+    } catch {
+      setLinkError(t('errorNetwork'));
+    } finally {
+      setLinking(false);
+    }
+  }
   const [editingId, setEditingId] = useState<string | null>(null);
-  const [editFields, setEditFields] = useState<{ name: string; organization: string; team: string; adoUrl: string }>({
-    name: '', organization: '', team: '', adoUrl: '',
+  const [editFields, setEditFields] = useState<{ displayName: string; name: string; organization: string; team: string; adoUrl: string }>({
+    displayName: '', name: '', organization: '', team: '', adoUrl: '',
   });
   const [savingEdit, setSavingEdit] = useState(false);
   const [editError, setEditError] = useState('');
@@ -149,6 +198,7 @@ export default function DashboardClient({ initialProjects, initialRooms, locale 
   async function startEdit(project: Project) {
     setEditingId(project.id);
     setEditFields({
+      displayName: project.display_name ?? '',
       name: project.name,
       organization: project.organization,
       team: project.team ?? '',
@@ -220,6 +270,7 @@ export default function DashboardClient({ initialProjects, initialRooms, locale 
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
         body: JSON.stringify({
+          displayName: editFields.displayName.trim() || null,
           name: editFields.name.trim(),
           organization: editFields.organization.trim(),
           team: editFields.team.trim() || undefined,
@@ -422,7 +473,22 @@ export default function DashboardClient({ initialProjects, initialRooms, locale 
       {/* ── PROJECTS TAB ── */}
       {activeTab === 'projects' && (
         <section>
-          <h2 className="text-lg font-semibold text-gray-900 dark:text-white mb-6">{t('yourProjects')}</h2>
+          <div className="flex flex-wrap items-center justify-between gap-3 mb-6">
+            <h2 className="text-lg font-semibold text-gray-900 dark:text-white">{t('yourProjects')}</h2>
+            {user.authProvider === 'microsoft' && (
+              <button
+                onClick={() => setLinkOpen(true)}
+                className="px-3 py-1.5 rounded-lg border border-gray-300 hover:border-gray-400 text-gray-600 hover:text-gray-900 dark:border-slate-700 dark:hover:border-slate-600 dark:text-slate-400 dark:hover:text-white text-xs font-medium transition-colors"
+              >
+                {t('linkLegacyOpen')}
+              </button>
+            )}
+          </div>
+          {linkResult && (
+            <p className="mb-4 text-sm text-emerald-700 bg-emerald-50 border border-emerald-200 dark:text-emerald-300 dark:bg-emerald-900/20 dark:border-emerald-800/50 rounded-lg px-4 py-2.5">
+              {linkResult}
+            </p>
+          )}
 
           {projects.length === 0 ? (
             <div className="border border-dashed border-gray-200 dark:border-slate-800 rounded-2xl p-12 text-center">
@@ -440,9 +506,22 @@ export default function DashboardClient({ initialProjects, initialRooms, locale 
                   {editingId === project.id ? (
                     /* ── Edit form ── */
                     <div className="p-4 space-y-4">
+                      <div>
+                        <label className="block text-xs text-gray-500 dark:text-slate-500 mb-1">{t('displayName')}</label>
+                        <input
+                          type="text"
+                          value={editFields.displayName}
+                          maxLength={80}
+                          onChange={e => setEditFields(f => ({ ...f, displayName: e.target.value }))}
+                          placeholder={t('displayNamePlaceholder')}
+                          className={inputClassWithPlaceholder}
+                        />
+                        <p className="text-xs text-gray-400 dark:text-slate-600 mt-1">{t('displayNameHint')}</p>
+                      </div>
+                      <p className="text-xs font-medium text-gray-600 dark:text-slate-400 pt-1">{t('adoSettings')}</p>
                       <div className="grid grid-cols-2 gap-3">
                         <div>
-                          <label className="block text-xs text-gray-500 dark:text-slate-500 mb-1">{t('projectName')}</label>
+                          <label className="block text-xs text-gray-500 dark:text-slate-500 mb-1">{t('adoProjectName')}</label>
                           <input
                             type="text"
                             value={editFields.name}
@@ -565,8 +644,9 @@ export default function DashboardClient({ initialProjects, initialRooms, locale 
                     /* ── Display row ── */
                     <div className="flex items-center justify-between p-4">
                       <div className="min-w-0">
-                        <p className="text-gray-900 dark:text-white text-sm font-medium truncate">{project.name}</p>
+                        <p className="text-gray-900 dark:text-white text-sm font-medium truncate">{project.display_name || project.name}</p>
                         <p className="text-gray-400 dark:text-slate-500 text-xs mt-0.5 truncate">
+                          {project.display_name ? `${project.name} · ` : ''}
                           {project.organization}
                           {project.team ? ` · ${project.team}` : ''}
                           {project.hasPat ? ` · ${t('patConfigured')}` : ''}
@@ -576,15 +656,13 @@ export default function DashboardClient({ initialProjects, initialRooms, locale 
                         </p>
                       </div>
                       <div className="flex items-center gap-2 ml-4 shrink-0">
-                        {project.hasPat && (
-                          <button
-                            onClick={() => router.push(`/${locale}/projects/${project.id}/metrics`)}
-                            className="px-3 py-1.5 rounded-lg bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-700 hover:to-indigo-700 text-white text-xs font-medium transition-all shadow-sm hover:shadow-md flex items-center gap-1.5"
-                          >
-                            <span>📊</span>
-                            {t('viewMetrics')}
-                          </button>
-                        )}
+                        <button
+                          onClick={() => router.push(`/${locale}/projects/${project.id}/metrics`)}
+                          className="px-3 py-1.5 rounded-lg bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-700 hover:to-indigo-700 text-white text-xs font-medium transition-all shadow-sm hover:shadow-md flex items-center gap-1.5"
+                        >
+                          <span>📊</span>
+                          {t('viewMetrics')}
+                        </button>
                         <button
                           onClick={() => startEdit(project)}
                           className="px-3 py-1.5 rounded-lg border border-gray-300 hover:border-gray-400 text-gray-500 hover:text-gray-900 dark:border-slate-700 dark:hover:border-slate-600 dark:text-slate-400 dark:hover:text-white text-xs font-medium transition-colors"
@@ -713,6 +791,53 @@ export default function DashboardClient({ initialProjects, initialRooms, locale 
           locale={locale}
           onClose={() => setRetroModalOpen(false)}
         />
+      )}
+
+      {/* Link old account modal */}
+      {linkOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm"
+          onClick={() => !linking && setLinkOpen(false)}
+        >
+          <div
+            className="bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-700 rounded-2xl p-6 w-full max-w-md mx-4 shadow-2xl"
+            onClick={e => e.stopPropagation()}
+          >
+            <h2 className="text-lg font-bold text-gray-900 dark:text-white mb-2">{t('linkLegacyTitle')}</h2>
+            <p className="text-sm text-gray-500 dark:text-slate-400 mb-5">{t('linkLegacyDesc')}</p>
+            <form
+              onSubmit={e => { e.preventDefault(); handleLinkLegacy(); }}
+              className="space-y-3"
+            >
+              <div>
+                <label className="block text-xs text-gray-500 dark:text-slate-500 mb-1">{t('linkLegacyEmail')}</label>
+                <input type="email" required autoFocus autoComplete="off" value={linkEmail} onChange={e => setLinkEmail(e.target.value)} className={inputClass} />
+              </div>
+              <div>
+                <label className="block text-xs text-gray-500 dark:text-slate-500 mb-1">{t('linkLegacyPassword')}</label>
+                <input type="password" required autoComplete="off" value={linkPassword} onChange={e => setLinkPassword(e.target.value)} className={inputClass} />
+              </div>
+              {linkError && <p className="text-sm text-red-600 dark:text-red-400">{linkError}</p>}
+              <div className="flex gap-2 justify-end pt-2">
+                <button
+                  type="button"
+                  onClick={() => setLinkOpen(false)}
+                  disabled={linking}
+                  className="px-3 py-1.5 rounded-lg border border-gray-300 dark:border-slate-700 text-gray-500 hover:text-gray-900 dark:text-slate-400 dark:hover:text-white text-sm transition-colors"
+                >
+                  {t('cancel')}
+                </button>
+                <button
+                  type="submit"
+                  disabled={linking || !linkEmail.trim() || !linkPassword}
+                  className="px-3 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 dark:bg-indigo-600 dark:hover:bg-indigo-500 text-white text-sm font-medium disabled:opacity-50 transition-colors"
+                >
+                  {linking ? t('linkLegacyLinking') : t('linkLegacySubmit')}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
       )}
 
       {/* Join Retro Modal */}

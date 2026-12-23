@@ -24,6 +24,9 @@ const authRateLimit: import('express').RequestHandler =
     ? rateLimit({
         windowMs: 15 * 60 * 1000, // 15 minutes
         max: 20,
+        // Password guessing and reset codes are POSTs; GETs (/me on every
+        // server-rendered page, /providers, the Microsoft redirects) stay unlimited.
+        skip: (req) => req.method === 'GET',
         standardHeaders: true,
         legacyHeaders: false,
         message: { error: 'Too many requests, please try again later.' },
@@ -79,7 +82,14 @@ export function createApp(): Application {
           const user = await User.findByPk(payload.id);
           if (!user) return done(null, false);
           const u = user.get({ plain: true });
-          return done(null, { id: u.id, displayName: u.display_name, email: u.email });
+          // A password account merged into another one has no session any more
+          if (u.merged_into) return done(null, false);
+          return done(null, {
+            id: u.id,
+            displayName: u.display_name,
+            email: u.email,
+            authProvider: u.entra_oid ? 'microsoft' : 'password',
+          });
         } catch (err) {
           return done(err, false);
         }
