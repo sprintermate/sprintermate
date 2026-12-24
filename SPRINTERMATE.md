@@ -581,6 +581,24 @@ Aynı ADO takımı için farklı kişiler poker oynatabilir. Bir projenin metrik
 - Bir iş öğesi birden fazla kez puanlandıysa (ör. aynı sprintte iki kişi) yalnızca en son puan sayılır.
 - Proje silinince kayıtları ve AI tahminleri aynı takımın doğrulanmış en eski projesine devredilir; devir başarısız olursa proje silinmez.
 
+#### Yönetici görünümü
+
+Metrikler ekranının altında, A tarafının board ve sprintleri için yöneticiye dönük bir özet. Tip ve durum filtreleri bu bölüme uygulanmaz. Bir madde, ADO süreç şablonunda **Completed** kategorisindeki bir durumdaysa biter (şablon okunamazsa ClosedDate doluysa). Bitiş tarihi bugünden önceki sprint "biten" sayılır; süren sprint ortalamalara katılmaz.
+
+| Bölüm | Ne gösterir |
+|-------|-------------|
+| Sağlık kartları | **Tahmin edilebilirlik** (sprint hızının değişkenlik katsayısı; ≤%15 iyi, ≤%30 dikkat), **Son gün yığılması** (sprintin son 2 iş gününde kapanan iş payı; ≤%35 iyi, ≤%50 dikkat), **AI–takım uyumu** (poker puanı AI ile birebir aynı olan madde payı; ≥%60 iyi, ≥%40 dikkat). Durum her zaman simge ve yazıyla gösterilir. |
+| AI yönetici notu | Seçili sprintlerin rakamlarından 3 maddelik not (hız, en büyük risk, bir öneri). Kopyalanabilir ya da e-postayla gönderilebilir. AI sağlayıcısı gerekir: üretimde ortam değişkenleri, yoksa kullanıcının AI ayarları. AI'a board ve sprint adları, tarihleri ve hesaplanmış rakamlar gider; madde başlıkları gitmez. |
+| Hız ve tahmin | Sprint başına biten SP, ortalama çizgisi ve en az 3 biten sprintle Monte Carlo tahmini (4000 deneme; sonraki 3 sprintte %80 olasılıkla biten SP aralığı). Altında açık backlog (SP'si olan, bitmemiş maddeler) ve bu hızla kaç sprintte/hangi ayda biteceği. |
+| Kapanış günü | Biten işlerin sprintin hangi iş gününde kapandığı; son 2 gün vurgulu. |
+| Puan ve süre | Her SP değeri için Active→Closed süresi (ortadaki %50 ve medyan, en az 3 madde) ve işlerin %85'inin bittiği gün. Farklı puanlar benzer sürüyorsa not düşülür. |
+| Sprint karnesi | Sprint başına biten SP, madde, ortalama SP, kalan SP, son 2 gün payı, AI uyumu; CSV indirilebilir. |
+| Sprint özeti | Toplam biten iş, en verimli sprint, AI'ın en iyi tuttuğu tip, en uzun süren iş. |
+
+Sprint başındaki taahhüt, sprint içinde eklenen ve sonraki sprinte taşınan SP için PAT'e Azure DevOps **Analytics (Read)** yetkisi gerekir; bu sürümde yoktur.
+
+Uç noktalar: `GET /api/metrics/projects/:id/backlog` (açık backlog SP toplamı, 5 dakika önbellek; `?refresh=1` atlar) ve `POST /api/metrics/projects/:id/brief` (AI notu; `{locale, facts}` gövdesi, facts en fazla 8000 karakter).
+
 ---
 
 ### 8. Giriş ve Hesaplar (Microsoft Entra ID)

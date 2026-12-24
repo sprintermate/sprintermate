@@ -447,6 +447,8 @@ export interface AdoWorkItemFacts {
   workItemType: string;
   storyPoints: number | null;
   createdDate: string | null;
+  /** When it first entered an In Progress state (set by ADO from the state category). */
+  activatedDate: string | null;
   closedDate: string | null;
   iterationPath: string | null;
   areaPath: string | null;
@@ -458,6 +460,7 @@ const WORK_ITEM_FACT_FIELDS = [
   'System.State',
   'System.WorkItemType',
   'System.CreatedDate',
+  'Microsoft.VSTS.Common.ActivatedDate',
   'Microsoft.VSTS.Common.ClosedDate',
   'System.IterationPath',
   'System.AreaPath',
@@ -517,6 +520,7 @@ export async function getWorkItemFacts(
         workItemType: String(f['System.WorkItemType'] ?? ''),
         storyPoints: typeof sp === 'number' ? sp : null,
         createdDate: (f['System.CreatedDate'] as string | undefined) ?? null,
+        activatedDate: (f['Microsoft.VSTS.Common.ActivatedDate'] as string | undefined) ?? null,
         closedDate: (f['Microsoft.VSTS.Common.ClosedDate'] as string | undefined) ?? null,
         iterationPath: (f['System.IterationPath'] as string | undefined) ?? null,
         areaPath: (f['System.AreaPath'] as string | undefined) ?? null,

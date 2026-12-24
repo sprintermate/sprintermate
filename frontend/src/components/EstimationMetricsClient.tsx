@@ -13,6 +13,7 @@ import {
 } from './metrics/parts';
 import ItemsTable, { ItemRow } from './metrics/ItemsTable';
 import PokerSection, { EstimationItem, EstimationResponse } from './metrics/PokerSection';
+import ManagerView, { MgrBacklog } from './metrics/ManagerView';
 
 const BACKEND = process.env.NEXT_PUBLIC_BACKEND_URL ?? '';
 
@@ -51,6 +52,7 @@ interface BoardItem {
   state: string;
   storyPoints: number;
   createdDate: string | null;
+  activatedDate: string | null;
   closedDate: string | null;
   iterationPath: string | null;
   iterationName: string | null;
@@ -193,7 +195,7 @@ export default function EstimationMetricsClient({ projectId, projects, locale }:
     return t('errBoard', { board });
   }, [boardLabel, t]);
 
-  const forceRefresh = useRef({ sprints: false, boards: false });
+  const forceRefresh = useRef({ sprints: false, boards: false, backlog: false });
   const [reloadTick, setReloadTick] = useState(0);
 
   // ── Sprint lists: one request per selected board ──
@@ -448,12 +450,15 @@ export default function EstimationMetricsClient({ projectId, projects, locale }:
     values: [i.storyPoints],
   }));
 
-  // ── AI vs team (poker): loaded only when the section is opened ──
+  // ── AI vs team (poker): side A's boards for the manager view, the other side's once the section opens ──
   const [pokerLoads, setPokerLoads] = useState<Record<string, Load<EstimationResponse>>>({});
   const pokerStarted = useRef(new Set<string>());
   const pokerKey: SideKey = compare ? pokerSide : 'A';
   const pokerBoards = pokerKey === 'A' ? sideA.boards : sideB.boards;
-  const pokerBoardsSig = pokerBoards.join(',');
+  const pokerBoardsSig = useMemo(
+    () => Array.from(new Set([...sideA.boards, ...(pokerOpen ? pokerBoards : [])])).sort().join(','),
+    [sideA.boards, pokerOpen, pokerBoards],
+  );
   /** Iteration paths of the poker side's sprints: scored items in them count. */
   const pokerPaths = useMemo(() => {
     const selected = pokerKey === 'A' ? selA : selB;
@@ -462,7 +467,6 @@ export default function EstimationMetricsClient({ projectId, projects, locale }:
   }, [pokerKey, selA, selB, optsA.list, optsB]);
 
   useEffect(() => {
-    if (!pokerOpen) return;
     for (const id of pokerBoardsSig.split(',').filter(Boolean)) {
       if (pokerStarted.current.has(id)) continue;
       pokerStarted.current.add(id);
@@ -479,15 +483,16 @@ export default function EstimationMetricsClient({ projectId, projects, locale }:
           setPokerLoads(s => ({ ...s, [id]: { status: 'error', error: err.message } }));
         });
     }
-  }, [pokerOpen, pokerBoardsSig, reloadTick]);
+  }, [pokerBoardsSig, reloadTick]);
 
-  const poker = useMemo(() => {
+  /** The scored items of some boards; an item scored in several projects counts once, with its latest score. */
+  const pokerOf = useCallback((boards: string[]) => {
     const byKey = new Map<string, EstimationItem>();
     const errors: string[] = [];
     const shared = new Map<string, string>();
     let loading = false;
     let notVerified = false;
-    for (const id of pokerBoards) {
+    for (const id of boards) {
       const load = pokerLoads[id];
       if (!load || load.status === 'loading') { loading = true; continue; }
       if (load.status === 'error') { errors.push(t('errBoard', { board: boardLabel(id) })); continue; }
@@ -501,10 +506,85 @@ export default function EstimationMetricsClient({ projectId, projects, locale }:
         if (!prev || i.scoredAt > prev.scoredAt) byKey.set(key, i);
       }
     }
-    const items = Array.from(byKey.values()).filter(i =>
+    return { items: Array.from(byKey.values()), errors, loading, notVerified, sharedNames: Array.from(shared.values()) };
+  }, [pokerLoads, boardLabel, t]);
+
+  const poker = useMemo(() => {
+    const all = pokerOf(pokerBoards);
+    const items = all.items.filter(i =>
       passes(i.type, i.state) && !!i.iterationPath && pokerPaths.has(i.iterationPath.toLowerCase()));
-    return { items, errors, loading, notVerified, sharedNames: Array.from(shared.values()) };
-  }, [pokerBoards, pokerLoads, pokerPaths, passes, boardLabel, t]);
+    return { ...all, items };
+  }, [pokerOf, pokerBoards, pokerPaths, passes]);
+
+  // ── Manager view: side A, all types and states ──
+  const sprintsA = useMemo(() => optsA.list.filter(o => selA.includes(o.key)), [optsA.list, selA]);
+  const pokerA = useMemo(() => {
+    const paths = new Set(sprintsA.map(o => o.path.toLowerCase()));
+    return pokerOf(sideA.boards).items
+      .filter(i => !!i.iterationPath && paths.has(i.iterationPath.toLowerCase()))
+      .map(i => ({ teamScore: i.teamScore, aiScore: i.aiScore, type: i.type, iterationPath: i.iterationPath }));
+  }, [pokerOf, sideA.boards, sprintsA]);
+
+  /** Done = a state in the Completed category of the item's process (else: it has a closed date). */
+  const isDone = useMemo(() => {
+    const category = new Map<string, string | null>();
+    for (const d of typeDefs) for (const st of d.states) category.set(`${d.name}|${st.name}`, st.category);
+    return (type: string, state: string, closedDate: string | null) => {
+      const c = category.get(`${type}|${state}`);
+      return c ? c === 'Completed' : !!closedDate;
+    };
+  }, [typeDefs]);
+
+  // Backlog (open story points) per ADO team: two boards on the same team count once
+  const [backlogLoads, setBacklogLoads] = useState<Record<string, Load<{ points: number; items: number; truncated: boolean }>>>({});
+  const backlogStarted = useRef(new Set<string>());
+  const backlogBoards = useMemo(() => {
+    const byTeam = new Map<string, string>();
+    for (const id of sideA.boards) {
+      const p = projectById.get(id);
+      const team = p ? [p.organization, p.name, p.team ?? ''].join('|').toLowerCase() : id;
+      if (!byTeam.has(team)) byTeam.set(team, id);
+    }
+    return Array.from(byTeam.values()).sort();
+  }, [sideA.boards, projectById]);
+  const backlogSig = backlogBoards.join(',');
+
+  useEffect(() => {
+    const refresh = forceRefresh.current.backlog;
+    forceRefresh.current.backlog = false;
+    for (const id of backlogSig.split(',').filter(Boolean)) {
+      if (backlogStarted.current.has(id)) continue;
+      backlogStarted.current.add(id);
+      setBacklogLoads(s => ({ ...s, [id]: { status: 'loading' } }));
+      fetch(`${BACKEND}/api/metrics/projects/${id}/backlog${refresh ? '?refresh=1' : ''}`, { credentials: 'include' })
+        .then(async res => {
+          const body = await res.json().catch(() => ({}));
+          if (!res.ok) throw new Error(body.error ?? `HTTP ${res.status}`);
+          return body as { points: number; items: number; truncated: boolean };
+        })
+        .then(data => setBacklogLoads(s => ({ ...s, [id]: { status: 'ok', data } })))
+        .catch((err: Error) => {
+          backlogStarted.current.delete(id);
+          setBacklogLoads(s => ({ ...s, [id]: { status: 'error', error: err.message } }));
+        });
+    }
+  }, [backlogSig, reloadTick]);
+
+  const backlog = useMemo((): MgrBacklog | null => {
+    if (backlogBoards.length === 0) return null;
+    let points = 0;
+    let items = 0;
+    let truncated = false;
+    for (const id of backlogBoards) {
+      const load = backlogLoads[id];
+      if (!load || load.status === 'loading') return { status: 'loading' };
+      if (load.status === 'error') return { status: 'error' };
+      points += load.data.points;
+      items += load.data.items;
+      truncated ||= load.data.truncated;
+    }
+    return { status: 'ok', points, items, truncated };
+  }, [backlogBoards, backlogLoads]);
 
   const pokerItemDate = useCallback((i: EstimationItem) => day(i.closedDate), []);
 
@@ -513,10 +593,12 @@ export default function EstimationMetricsClient({ projectId, projects, locale }:
     started.current.clear();
     sprintStarted.current.clear();
     pokerStarted.current.clear();
-    forceRefresh.current = { sprints: true, boards: true };
+    backlogStarted.current.clear();
+    forceRefresh.current = { sprints: true, boards: true, backlog: true };
     setBoardLoads({});
     setSprintLoads({});
     setPokerLoads({});
+    setBacklogLoads({});
     setReloadTick(x => x + 1);
   };
 
@@ -838,6 +920,26 @@ export default function EstimationMetricsClient({ projectId, projects, locale }:
           sideSwitch={compare ? <Segmented value={pokerSide} options={[['A', nameA], ['B', nameB]]} onChange={setPokerSide} /> : undefined}
         />
       </Collapsible>
+
+      {/* ── Manager view: health, pace and forecast, closing days, points vs duration, work mix ── */}
+      {sprintsA.length > 0 && (
+        <ManagerView
+          items={rawA.items}
+          sprints={sprintsA}
+          isDone={isDone}
+          poker={pokerA}
+          backlog={backlog}
+          projectId={projectId}
+          boardName={sideA.boards.map(boardLabel).join(', ')}
+          side={compare ? <SideBadge side="A" viz={viz} /> : undefined}
+          viz={viz}
+          dark={theme !== 'light'}
+          locale={locale}
+          fmt={fmt}
+          fmt1={fmt1}
+          pct={pct}
+        />
+      )}
     </div>
   );
 }
